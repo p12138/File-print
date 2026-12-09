@@ -96,12 +96,13 @@ _OFFLINE = (
 def _search_roots() -> list[Path]:
     roots: list[Path] = []
     meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:  # PyInstaller 单文件模式，资源解包到临时目录
+    if meipass:  # PyInstaller 资源目录（单文件=解包临时目录；onedir=_internal）
         roots.append(Path(meipass) / "vendor")
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
         roots.append(exe_dir)  # 离线安装包可直接放 exe 旁边
         roots.append(exe_dir / "vendor")
+        roots.append(exe_dir / "_internal" / "vendor")
     roots.append(Path(__file__).resolve().parent.parent / "vendor")
     return roots
 

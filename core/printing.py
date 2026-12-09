@@ -105,8 +105,11 @@ def _find_sumatra() -> str | None:
     bundle_dir = getattr(sys, "_MEIPASS", "")
     if bundle_dir:
         candidates.append(Path(bundle_dir) / "vendor" / "SumatraPDF.exe")
-    elif getattr(sys, "frozen", False) is not True:
+    if getattr(sys, "frozen", False) is not True:
         candidates.append(Path(__file__).resolve().parent.parent / "vendor" / "SumatraPDF.exe")
+    if getattr(sys, "frozen", False):
+        # PyInstaller 6.x onedir：资源在 exe 旁的 _internal 目录里（单文件模式无此目录，探测失败即跳过）
+        candidates.append(Path(sys.executable).parent / "_internal" / "vendor" / "SumatraPDF.exe")
 
     local_app_data = os.environ.get("LOCALAPPDATA", "")
     if local_app_data:

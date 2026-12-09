@@ -15,9 +15,12 @@ env/
 data/
 dist/data/
 
-# PyInstaller 构建中间产物（保留 dist/File-print.exe 本体）
+# PyInstaller 构建中间产物与打包产物（发布包走 Release / OpenList，不进仓库）
 build/
 *.manifest
+dist/File-print/
+dist/File-print.exe
+File-print-v*.zip
 
 # 本地验证截图与临时产物
 .workbuddy/

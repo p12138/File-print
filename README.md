@@ -56,9 +56,11 @@ pip install -r requirements.txt
 
 ### 免 Python 运行（推荐）
 
-双击 `dist/File-print.exe`。单文件已内置 Python 运行时、WebView2 窗口宿主与全部依赖，无需安装 Python、**也不会打开系统浏览器**：程序直接弹出自己的应用窗口，界面就是原生桌面应用。
+下载发布页的 `File-print-vX.Y.Z.zip`，解压后双击文件夹里的 `File-print.exe`。压缩包已内置 Python 运行时、WebView2 窗口宿主与全部依赖，无需安装 Python、**也不会打开系统浏览器**：程序直接弹出自己的应用窗口，界面就是原生桌面应用。
 
-- 首次启动会把运行时解包到临时目录，约需数秒
+> 必须保持解压后的目录结构（`File-print.exe` 与 `_internal/` 在同一层），不要把 exe 单独拷出来。
+
+- 启动约 1 秒（onedir 布局，无需解包）
 - 关闭应用窗口即退出程序（无控制台窗口残留）
 - 默认端口 8765；若被占用会自动顺延到 8766、8767…（仅本机回环，不对外开放）
 - 程序会在 exe 所在目录创建 `data/`，用于存放上传件、缩略图与成品
@@ -151,23 +153,21 @@ python app.py --browser
 }
 ```
 
-## 打包成 exe
+## 打包
 
-单文件模式，内嵌模板、静态资源与 PyMuPDF 运行时：
+用 `File-print.spec` 打包，内嵌模板、静态资源、PyMuPDF 与 SumatraPDF：
 
 ```bat
-pip install pyinstaller
-pyinstaller --noconfirm --clean --onefile --name "File-print" ^
-  --icon "assets/app.ico" ^
-  --add-data "templates;templates" --add-data "static;static" ^
-  --exclude-module pytest --exclude-module tkinter --exclude-module PIL ^
-  --exclude-module transformers --exclude-module onnx --exclude-module torch ^
-  --exclude-module tensorflow --exclude-module soundfile --exclude-module fsspec ^
-  --exclude-module pygments --exclude-module rich --exclude-module pandas ^
-  --exclude-module matplotlib app.py
+set FILE_PRINT_ONEDIR=1
+pip install -r requirements.txt pyinstaller
+pyinstaller --noconfirm File-print.spec
 ```
 
-产物在 `dist/File-print.exe`（约 43 MB，已剔除 MuPDF 版面分析的 ONNX 模型、numpy、PIL 的 AVIF 解码器、MuPDF 开发头文件与 OpenSSL）。图标由 `.workbuddy/make_icon.py` 生成。
+产物在 `dist/File-print/`（`File-print.exe` + `_internal/`，合计约 95MB；exe 本体 8.4MB）。已剔除 MuPDF 版面分析的 ONNX 模型、numpy、PIL 的 AVIF 解码器、MuPDF 开发头文件与 OpenSSL。
+
+- **onedir（发布用）**：设 `FILE_PRINT_ONEDIR=1`，启动约 1 秒；分发时把整个 `dist/File-print/` 目录压成 `File-print-vX.Y.Z.zip`
+- **单文件**：不设该变量即走 onefile，产物为单个 exe（约 48MB），但每次启动都要解包到临时目录，约 2.5 秒
+- 图标由 `.workbuddy/make_icon.py` 生成
 
 ## 项目结构
 
@@ -214,5 +214,5 @@ python -m pytest tests -q
 - 打印依赖本机已安装的 SumatraPDF、Ghostscript 或默认 PDF 程序
 - ShellExecute 通道不支持份数与双面
 - 前端仅适配 Light 模式
-- exe 为单文件模式，启动需解包数秒；如需更快启动可改用 `--onedir` 打包
+- 发布包为 onedir 文件夹（zip 分发），需保持 `File-print.exe` 与 `_internal/` 同级，不能只拷 exe
 - 浏览器若拦截“自动下载多个文件”，可用操作条上的「下载成品 PDF」手动保存
