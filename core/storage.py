@@ -1,0 +1,310 @@
+"""上传文件、缩略图与成品文件管理。"""
+
+from __future__ import annotations
+
+import re
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pymupdf
+from werkzeug.datastructures import FileStorage
+
+from . import images
+
+if getattr(sys, "frozen", False):
+    # PyInstaller 单文件模式：__file__ 指向临时解包目录，数据目录必须放到 exe 旁边。
+    BASE_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = BASE_DIR / "data"
+UPLOAD_DIR = DATA_DIR / "uploads"
+OUT_DIR = DATA_DIR / "out"
+THUMB_DIR = DATA_DIR / "thumbs"
+
+for _directory in (DATA_DIR, UPLOAD_DIR, OUT_DIR, THUMB_DIR):
+    _directory.mkdir(parents=True, exist_ok=True)
+
+MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+ITEMS: dict[str, dict[str, Any]] = {}
+_LOCK = threading.RLock()
+_JOB_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _safe_display_name(filename: str | None) -> str:
+    name = str(filename or "未命名.pdf").replace("\\", "/")
+    name = Path(name).name.strip() or "未命名.pdf"
+    if len(name) > 180:
+        stem = Path(name).stem[:150]
+        suffix = Path(name).suffix[:20] or ".pdf"
+        name = stem + suffix
+    return name
+
+
+def _make_thumbnail(doc: pymupdf.Document, target: Path) -> None:
+    page = doc[0]
+    long_side = max(float(page.rect.width), float(page.rect.height), 1.0)
+    zoom = max(0.12, min(2.0, 420.0 / long_side))
+    pixmap = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+    pixmap.save(str(target))
+
+
+def save_upload(file_storage: FileStorage) -> dict[str, Any]:
+    """保存一份 PDF 或图片上传件，统一转成 PDF 后生成首页缩略图。
+
+    图片（JPG/PNG/BMP/TIFF/WebP…）在上传时就会被压成 PDF 页面，后续拼版、
+    预览、打印全部走同一套流程；原始文件名保持不变，用来决定排序。
+    """
+
+    if file_storage is None:
+        raise ValueError("没有收到上传文件")
+
+    display_name = _safe_display_name(file_storage.filename)
+    suffix = Path(display_name).suffix.lower()
+    is_pdf = suffix == ".pdf"
+    is_image = images.is_image(display_name)
+    if not is_pdf and not is_image:
+        raise ValueError(
+            f"“{display_name}”不是支持的类型，仅支持 PDF 与 {images.SUPPORTED_LABEL} 图片"
+        )
+
+    content_length = getattr(file_storage, "content_length", None)
+    if content_length and int(content_length) > MAX_UPLOAD_BYTES:
+        raise ValueError("单个文件超过 512MB 限制")
+
+    item_id = uuid.uuid4().hex
+    pdf_path = UPLOAD_DIR / f"{item_id}.pdf"
+    raw_path = pdf_path if is_pdf else UPLOAD_DIR / f"{item_id}.src{suffix}"
+    thumb_path = THUMB_DIR / f"{item_id}.png"
+    doc: pymupdf.Document | None = None
+
+    try:
+        file_storage.save(str(raw_path))
+        size = raw_path.stat().st_size
+        if size <= 0:
+            raise ValueError(f"“{display_name}”是空文件")
+        if size > MAX_UPLOAD_BYTES:
+            raise ValueError(f"“{display_name}”超过 512MB 限制")
+
+        if is_pdf:
+            with raw_path.open("rb") as handle:
+                header = handle.read(1024)
+            if b"%PDF-" not in header:
+                raise ValueError(f"“{display_name}”不是有效的 PDF 文件")
+        else:
+            try:
+                images.convert_image(raw_path, pdf_path)
+            except ValueError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise ValueError(f"“{display_name}”无法识别为图片：{exc}") from exc
+
+        try:
+            doc = pymupdf.open(str(pdf_path))
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"“{display_name}”内容损坏，无法打开：{exc}") from exc
+
+        if doc.needs_pass:
+            raise ValueError(f"“{display_name}”已加密，暂不支持需要密码的文件")
+        if doc.page_count <= 0:
+            raise ValueError(f"“{display_name}”没有页面")
+        first_page = doc[0]
+        width = round(float(first_page.rect.width), 2)
+        height = round(float(first_page.rect.height), 2)
+        _make_thumbnail(doc, thumb_path)
+
+        meta: dict[str, Any] = {
+            "id": item_id,
+            "name": display_name,
+            "path": str(pdf_path),
+            "pages": int(doc.page_count),
+            "width": width,
+            "height": height,
+            "size": int(size),
+            "kind": "pdf" if is_pdf else "image",
+            "thumb": f"/api/thumb/{item_id}",
+            "thumb_path": str(thumb_path),
+            "created": time.time(),
+        }
+        with _LOCK:
+            ITEMS[item_id] = meta
+        return dict(meta)
+    except Exception:
+        for path in {pdf_path, raw_path, thumb_path}:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+    finally:
+        if doc is not None:
+            doc.close()
+
+
+def get_item(item_id: str) -> dict[str, Any] | None:
+    with _LOCK:
+        item = ITEMS.get(str(item_id))
+        return dict(item) if item else None
+
+
+def all_items() -> list[dict[str, Any]]:
+    """返回当前所有已上传条目（副本），用于统一计算文件名排序。"""
+
+    with _LOCK:
+        return [dict(item) for item in ITEMS.values()]
+
+
+def remove_item(item_id: str) -> bool:
+    with _LOCK:
+        meta = ITEMS.pop(str(item_id), None)
+    if not meta:
+        return False
+    for key in ("path", "thumb_path"):
+        try:
+            Path(str(meta.get(key, ""))).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return True
+
+
+def clear_items() -> int:
+    """移出全部上传条目，并尽力删除对应文件与缩略图。"""
+
+    with _LOCK:
+        items = list(ITEMS.values())
+        ITEMS.clear()
+    for meta in items:
+        for key in ("path", "thumb_path"):
+            try:
+                raw_path = str(meta.get(key, "") or "")
+                if raw_path:
+                    Path(raw_path).unlink(missing_ok=True)
+            except OSError:
+                continue
+    return len(items)
+
+
+def new_job_id() -> str:
+    return uuid.uuid4().hex
+
+
+def output_path(job_id: str) -> Path:
+    if not _JOB_RE.fullmatch(str(job_id)):
+        raise ValueError("无效的任务编号")
+    return OUT_DIR / f"{job_id}.pdf"
+
+
+def preview_thumb_path(job_id: str) -> Path:
+    if not _JOB_RE.fullmatch(str(job_id)):
+        raise ValueError("无效的任务编号")
+    return THUMB_DIR / f"preview_{job_id}.png"
+
+
+def temp_preview_pdf(job_id: str) -> Path:
+    if not _JOB_RE.fullmatch(str(job_id)):
+        raise ValueError("无效的任务编号")
+    return OUT_DIR / f"preview_{job_id}.pdf"
+
+
+# 打印预览：同一份拼版结果只生成一次，后续翻页直接复用它渲染。
+PREVIEWS: dict[str, dict[str, Any]] = {}
+PREVIEW_LIMIT = 24
+
+
+def register_preview(job_id: str, meta: dict[str, Any]) -> None:
+    with _LOCK:
+        PREVIEWS[job_id] = dict(meta)
+        if len(PREVIEWS) > PREVIEW_LIMIT:
+            for stale in sorted(PREVIEWS, key=lambda key: PREVIEWS[key].get("created", 0))[
+                : len(PREVIEWS) - PREVIEW_LIMIT
+            ]:
+                _drop_preview(stale)
+
+
+def get_preview(job_id: str) -> dict[str, Any] | None:
+    with _LOCK:
+        meta = PREVIEWS.get(str(job_id))
+        return dict(meta) if meta else None
+
+
+def _drop_preview(job_id: str) -> None:
+    meta = PREVIEWS.pop(job_id, None)
+    if not meta:
+        return
+    for path in (meta.get("pdf"), meta.get("thumb_dir")):
+        try:
+            target = Path(str(path))
+            if target.is_dir():
+                for child in target.glob("*.png"):
+                    child.unlink(missing_ok=True)
+            else:
+                target.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def drop_preview(job_id: str) -> None:
+    with _LOCK:
+        _drop_preview(str(job_id))
+
+
+def sheet_cache_dir(job_id: str) -> Path:
+    if not _JOB_RE.fullmatch(str(job_id)):
+        raise ValueError("无效的预览编号")
+    directory = THUMB_DIR / f"sheets_{job_id}"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def sheet_cache_path(job_id: str, index: int) -> Path:
+    return sheet_cache_dir(job_id) / f"sheet_{int(index):03d}.png"
+
+
+def cleanup(max_age_hours: float = 24.0) -> int:
+    """删除 data/out 中的旧成品，以及过期的预览缩略图。"""
+
+    cutoff = time.time() - max(0.0, float(max_age_hours)) * 3600.0
+    removed = 0
+
+    try:
+        entries = list(OUT_DIR.iterdir())
+    except OSError:
+        entries = []
+    for entry in entries:
+        try:
+            if entry.is_file() and entry.stat().st_mtime < cutoff:
+                entry.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+
+    try:
+        thumbs = list(THUMB_DIR.glob("preview_*.png"))
+    except OSError:
+        thumbs = []
+    for entry in thumbs:
+        try:
+            if entry.is_file() and entry.stat().st_mtime < cutoff:
+                entry.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+
+    try:
+        sheet_dirs = [item for item in THUMB_DIR.glob("sheets_*") if item.is_dir()]
+    except OSError:
+        sheet_dirs = []
+    for directory in sheet_dirs:
+        try:
+            if directory.stat().st_mtime < cutoff:
+                for child in directory.glob("*.png"):
+                    child.unlink(missing_ok=True)
+                directory.rmdir()
+                removed += 1
+        except OSError:
+            continue
+
+    return removed

@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>File-print</title>
+  <link rel="icon" href="{{ url_for('static', filename='favicon.png') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='motion.css') }}">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none">
+            <rect x="5" y="3.5" width="16" height="21" rx="2.5" stroke="currentColor" stroke-width="1.8"/>
+            <rect x="11" y="8" width="16" height="21" rx="2.5" fill="#fff" stroke="currentColor" stroke-width="1.8"/>
+            <path d="M15 14h8M15 18h8M15 22h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div>
+          <h1>File-print</h1>
+          <p>多份 PDF 与图片合并、N 页拼版、预览与一键打印</p>
+        </div>
+      </div>
+      <div class="privacy-badge">
+        <span class="status-dot" aria-hidden="true"></span>
+        仅在本机处理，文件不上传云端
+      </div>
+    </header>
+
+    <main class="workspace">
+      <section class="panel left-panel">
+        <div class="panel-heading">
+          <div>
+            <span class="eyebrow">01 · 源文件</span>
+            <h2>上传与排序</h2>
+          </div>
+          <div class="heading-tools">
+            <span class="file-counter" id="fileCounter">0 份文件</span>
+            <button type="button" class="text-button clear-all" id="clearAllBtn" disabled>
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M3 4.5h10M6.5 4.5V3.2h3v1.3M4.2 4.5l.6 8.2h6.4l.6-8.2M6.5 7v3.6M9.5 7v3.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span class="clear-all-label">清除列表</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="drop-zone" id="dropZone" role="button" tabindex="0" aria-label="拖入或选择 PDF、图片文件">
+          <input type="file" id="fileInput" accept="application/pdf,image/*,.pdf,.jpg,.jpeg,.jfif,.png,.bmp,.tif,.tiff,.webp,.gif" multiple hidden>
+          <div class="drop-art" aria-hidden="true">
+            <svg viewBox="0 0 96 82" fill="none">
+              <rect x="18" y="10" width="52" height="62" rx="8" fill="#eef4ff" stroke="#b9cdf5" stroke-width="2"/>
+              <path d="M34 39h20M34 48h14" stroke="#7da2e8" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="68" cy="58" r="17" fill="#2563eb"/>
+              <path d="M68 50v16M60 58h16" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <div class="drop-copy">
+            <strong>拖入 PDF 或图片，或点击选择</strong>
+            <span>支持 JPG / PNG / BMP / TIFF / WebP，可多选或整文件夹拖入</span>
+          </div>
+          <div class="pick-row">
+            <button type="button" class="pick-btn" id="pickFiles">选择文件</button>
+            <button type="button" class="pick-btn" id="pickFolder">选择文件夹</button>
+          </div>
+          <input type="file" id="folderInput" webkitdirectory directory multiple hidden>
+          <div class="upload-progress" id="uploadProgress" hidden>
+            <div class="progress-track"><span id="uploadBar"></span></div>
+            <span id="uploadText">正在上传 0%</span>
+          </div>
+        </div>
+
+        <div class="list-heading">
+          <span>拼版顺序</span>
+          <div class="list-tools">
+            <div class="sort-picker">
+              <label class="sr-only" for="sortBy">排序方式</label>
+              <select id="sortBy" aria-label="排序方式">
+                <option value="name" selected>按文件名</option>
+                <option value="pages">按页数</option>
+                <option value="created">按加入时间</option>
+                <option value="manual">手动排序</option>
+              </select>
+              <button type="button" class="sort-dir" id="sortDirBtn" aria-label="切换升序降序" title="当前：升序">↑</button>
+            </div>
+            <div class="search-box" id="searchBox">
+              <input type="search" id="fileSearch" placeholder="筛选文件名" aria-label="按文件名筛选" autocomplete="off">
+              <button type="button" class="search-toggle" id="searchToggle" aria-label="搜索文件" aria-expanded="false">
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <circle cx="8.6" cy="8.6" r="5.6" stroke="currentColor" stroke-width="1.8"/>
+                  <path d="M12.9 12.9 17 17" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="drag-hint" id="sortHint">中文按拼音、数字按大小，与资源管理器一致</div>
+
+        <div class="selection-bar" id="selectionBar" hidden>
+          <label class="select-all" for="selectAll">
+            <input type="checkbox" id="selectAll">
+            <span>全选</span>
+          </label>
+          <div class="selection-tools">
+            <span id="selectionCount">已选 0 项</span>
+            <button type="button" class="selection-delete" id="deleteSelected" hidden>删除所选</button>
+          </div>
+        </div>
+
+        <div class="empty-state" id="emptyState">
+          <div class="empty-art" aria-hidden="true">
+            <span></span><span></span><span></span>
+          </div>
+          <h3>还没有文件</h3>
+          <p>上传 PDF 或图片后，可在这里设置页码与旋转；支持按文件名、页数、加入时间排序，或手动拖拽调整。</p>
+        </div>
+
+        <div class="file-list" id="fileList" aria-live="polite"></div>
+
+        <div class="left-tip">
+          <span class="tip-icon">i</span>
+          页码范围示例：<code>1-3,5</code>、<code>8-</code>、<code>-3</code>。留空表示全部页面。
+        </div>
+      </section>
+
+      <aside class="panel right-panel">
+        <div class="panel-heading preview-heading">
+          <div>
+            <span class="eyebrow">02 · 实时预览</span>
+            <h2>成品效果</h2>
+          </div>
+          <div class="preview-heading-tools">
+            <span class="preview-badge" id="previewSizeBadge">等待文件</span>
+            <button type="button" class="text-button btn-glass" id="openPreview" disabled>打印预览</button>
+          </div>
+        </div>
+
+        <div class="preview-stage" id="previewStage">
+          <div class="preview-placeholder" id="previewPlaceholder">
+            <svg viewBox="0 0 72 92" fill="none" aria-hidden="true">
+              <rect x="8" y="5" width="56" height="76" rx="7" fill="#fff" stroke="#d7dce5" stroke-width="2"/>
+              <path d="M20 24h32M20 34h32M20 44h20" stroke="#d5dbe5" stroke-width="3" stroke-linecap="round"/>
+              <rect x="20" y="55" width="32" height="14" rx="3" fill="#edf3ff"/>
+            </svg>
+            <strong>上传 PDF 或图片后显示拼版预览</strong>
+            <span>改动右侧参数会自动刷新</span>
+          </div>
+          <img id="previewImg" alt="拼版首页预览" hidden>
+          <div class="preview-loading" id="previewLoading" hidden>
+            <span class="spinner"></span>
+            正在重新拼版…
+          </div>
+        </div>
+
+        <div class="preview-meta">
+          <span><b id="previewSheets">0</b> 张纸</span>
+          <span class="meta-divider"></span>
+          <span>源 <b id="previewSource">0</b> 页</span>
+          <span class="meta-spacer"></span>
+          <span id="previewDims">—</span>
+        </div>
+
+        <div class="settings">
+          <section class="setting-group">
+            <label class="switch-row feature-row">
+              <span><b>A3 双面成册</b><small>骑马钉：正反面各 2 页，对折装订</small></span>
+              <span class="switch"><input type="checkbox" id="booklet"><i></i></span>
+            </label>
+            <p class="setting-note booklet-hint" id="bookletHint" hidden>打印机请选『双面 / 长边翻转』<br>若走系统对话框，请在打印机属性里勾选双面</p>
+          </section>
+
+          <section class="setting-group">
+            <div class="setting-title">
+              <span>每张页数</span>
+              <span class="setting-note" id="nupHint">2 列 × 2 行</span>
+            </div>
+            <div class="segmented nup-options" id="nupButtons" role="group" aria-label="每张页数">
+              <button type="button" class="seg-btn" data-nup="1">
+                <span class="nup-glyph" style="--cols:1;--rows:1"><i></i></span><b>1</b>
+              </button>
+              <button type="button" class="seg-btn" data-nup="2">
+                <span class="nup-glyph" style="--cols:1;--rows:2"><i></i><i></i></span><b>2</b>
+              </button>
+              <button type="button" class="seg-btn is-active" data-nup="4">
+                <span class="nup-glyph" style="--cols:2;--rows:2"><i></i><i></i><i></i><i></i></span><b>4</b>
+              </button>
+              <button type="button" class="seg-btn" data-nup="6">
+                <span class="nup-glyph" style="--cols:2;--rows:3"><i></i><i></i><i></i><i></i><i></i><i></i></span><b>6</b>
+              </button>
+              <button type="button" class="seg-btn" data-nup="9">
+                <span class="nup-glyph" style="--cols:3;--rows:3"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><b>9</b>
+              </button>
+            </div>
+            <div class="mini-grid-row">
+              <div class="mini-grid" id="miniGrid" aria-hidden="true"></div>
+              <span id="miniGridCaption">每行 2 页，共 2 行</span>
+            </div>
+          </section>
+
+          <section class="setting-group">
+            <div class="form-grid two">
+              <label class="field">
+                <span>纸张</span>
+                <select id="paper">
+                  <option value="A4" selected>A4</option>
+                  <option value="A3">A3</option>
+                  <option value="Letter">Letter</option>
+                  <option value="auto">跟随首份</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>方向</span>
+                <select id="orientation">
+                  <option value="auto" selected>自动</option>
+                  <option value="portrait">纵向</option>
+                  <option value="landscape">横向</option>
+                </select>
+              </label>
+            </div>
+
+            <label class="slider-field" for="margin">
+              <span>纸张边距</span>
+              <output id="marginValue">8 mm</output>
+              <input type="range" id="margin" min="0" max="30" step="0.5" value="8">
+            </label>
+            <label class="slider-field" for="gutter">
+              <span>单元格装订线</span>
+              <output id="gutterValue">4 mm</output>
+              <input type="range" id="gutter" min="0" max="20" step="0.5" value="4">
+            </label>
+          </section>
+
+          <section class="setting-group">
+            <div class="form-grid two">
+              <div class="field">
+                <span>页面顺序</span>
+                <div class="segmented compact" id="orderButtons" role="group" aria-label="页面顺序">
+                  <button type="button" class="seg-btn is-active" data-order="z">
+                    <span class="order-diagram z"><i>1</i><i>2</i><i>3</i><i>4</i></span>Z 型
+                  </button>
+                  <button type="button" class="seg-btn" data-order="n">
+                    <span class="order-diagram n"><i>1</i><i>3</i><i>2</i><i>4</i></span>N 型
+                  </button>
+                </div>
+              </div>
+              <div class="field">
+                <span>缩放方式</span>
+                <div class="segmented compact" id="scaleButtons" role="group" aria-label="缩放方式">
+                  <button type="button" class="seg-btn is-active" data-scale="fit">适应</button>
+                  <button type="button" class="seg-btn" data-scale="fill">填满</button>
+                </div>
+              </div>
+            </div>
+            <p class="setting-note direction-note">
+              <span>文件方向</span>
+              <div class="segmented compact" id="fileDirectionButtons" role="group" aria-label="文件方向">
+                <button type="button" class="seg-btn is-active" data-direction="forward">顺序</button>
+                <button type="button" class="seg-btn" data-direction="reverse">逆序</button>
+              </div>
+              <small id="directionHint">按列表从上到下排列</small>
+            </p>
+          </section>
+
+          <section class="setting-group switches">
+            <label class="switch-row">
+              <span><b>单元格边框</b><small>0.4pt 浅灰细线</small></span>
+              <span class="switch"><input type="checkbox" id="border"><i></i></span>
+            </label>
+
+            <div class="switch-row with-input">
+              <label class="switch-label" for="pageNumbers">
+                <span><b>源页码</b><small>在每页右下角标注</small></span>
+              </label>
+              <div class="inline-control">
+                <label class="tiny-field">起始 <input type="number" id="pageStart" min="0" max="99999" value="1"></label>
+                <span class="switch"><input type="checkbox" id="pageNumbers"><i></i></span>
+              </div>
+            </div>
+
+            <div class="switch-row with-input">
+              <label class="switch-label" for="watermark">
+                <span><b>文字水印</b><small>斜向浅灰水印</small></span>
+              </label>
+              <span class="switch"><input type="checkbox" id="watermark"><i></i></span>
+            </div>
+            <label class="text-field watermark-field" for="watermarkText">
+              <span>水印文字</span>
+              <input type="text" id="watermarkText" value="仅供内部使用" maxlength="60" placeholder="输入水印文字">
+            </label>
+
+            <label class="switch-row">
+              <span><b>纸张张号</b><small>底部显示当前张 / 总张数</small></span>
+              <span class="switch"><input type="checkbox" id="sheetNumbers"><i></i></span>
+            </label>
+
+            <label class="switch-row">
+              <span><b>每份文件另起纸</b><small>不与其他文件混排同一张</small></span>
+              <span class="switch"><input type="checkbox" id="breakFiles" checked><i></i></span>
+            </label>
+          </section>
+
+          <section class="setting-group print-settings">
+            <div class="setting-title">
+              <span>打印设置</span>
+              <button type="button" class="text-button btn-glass" id="refreshPrinters">刷新打印机</button>
+            </div>
+            <label class="field">
+              <span>打印机</span>
+              <select id="printer">
+                <option value="">正在读取打印机…</option>
+              </select>
+            </label>
+            <div class="form-grid two copies-row">
+              <label class="field">
+                <span>份数</span>
+                <input type="number" id="copies" min="1" max="99" value="1">
+              </label>
+              <label class="field">
+                <span>双面</span>
+                <select id="duplex">
+                  <option value="simplex" selected>关</option>
+                  <option value="long">长边翻转</option>
+                  <option value="short">短边翻转</option>
+                </select>
+              </label>
+            </div>
+            <button type="button" class="channel-test" id="testPrintBtn">
+              <span class="channel-dot"></span>
+              测试打印通道（不送印）
+            </button>
+            <div class="print-result" id="printResult" hidden>
+              <div class="print-result-title" id="printResultTitle"></div>
+              <div class="print-result-message" id="printResultMessage"></div>
+              <code id="printResultCommand" hidden></code>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <footer class="action-bar">
+    <div class="action-inner">
+      <div class="estimate-block">
+        <div class="estimate-main"><span id="estimateSheets">预计 0 张纸</span><span class="estimate-dot">·</span><span id="estimateSource">源 0 页</span></div>
+        <span class="estimate-warning" id="rangeWarning" hidden>存在无效页码范围，请检查高亮输入框</span>
+      </div>
+      <button type="button" class="text-button log-link" id="logBtn">运行日志</button>
+      <a class="build-download" id="buildDownload" hidden download>下载成品 PDF</a>
+      <div class="action-buttons">
+        <button type="button" class="btn btn-secondary" id="buildBtn" disabled>
+          <span class="btn-label">生成 PDF</span><span class="spinner btn-spinner" hidden></span>
+        </button>
+        <button type="button" class="btn btn-primary" id="printBtn" disabled>
+          <span class="btn-label">打印</span><span class="spinner btn-spinner" hidden></span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <div class="pp-modal" id="printPreview" hidden>
+    <div class="pp-scrim" data-pp-close="1"></div>
+    <div class="pp-window" role="dialog" aria-modal="true" aria-label="打印预览">
+      <header class="pp-bar">
+        <div class="pp-titles">
+          <b>打印预览</b>
+          <span id="ppMeta">—</span>
+        </div>
+        <div class="pp-tools">
+          <button type="button" class="pp-tool" id="ppZoomOut" aria-label="缩小">−</button>
+          <span class="pp-zoom-label" id="ppZoomLabel">适应</span>
+          <button type="button" class="pp-tool" id="ppZoomIn" aria-label="放大">+</button>
+          <button type="button" class="pp-tool is-text" id="ppZoomFit">适应窗口</button>
+          <button type="button" class="pp-close" id="ppClose" aria-label="关闭预览">
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+      <div class="pp-progress" id="ppProgress" hidden><span></span></div>
+      <div class="pp-body">
+        <aside class="pp-strip" id="ppStrip" aria-label="纸张缩略图"></aside>
+        <div class="pp-canvas" id="ppCanvas">
+          <div class="pp-paper" id="ppPaper">
+            <div class="pp-shimmer" id="ppShimmer"></div>
+            <img id="ppImage" alt="拼版后的单张纸张预览" hidden>
+            <div class="pp-error" id="ppError" hidden>这一张渲染失败，试试上一张或重新打开预览</div>
+          </div>
+        </div>
+      </div>
+      <footer class="pp-foot">
+        <div class="pp-nav-group">
+          <button type="button" class="pp-nav" id="ppPrev">上一张</button>
+          <div class="pp-counter" id="ppCounter">1 / 1</div>
+          <button type="button" class="pp-nav" id="ppNext">下一张</button>
+        </div>
+        <div class="pp-foot-info">
+          <span class="pp-sheet-info" id="ppSheetInfo">—</span>
+          <button type="button" class="btn btn-primary pp-print" id="ppPrint">
+            <span class="btn-label">按此版式打印</span><span class="spinner btn-spinner" hidden></span>
+          </button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div class="log-modal" id="logModal" hidden>
+    <div class="log-backdrop" id="logBackdrop"></div>
+    <div class="log-card" role="dialog" aria-modal="true" aria-labelledby="logTitle">
+      <header class="log-head">
+        <h3 id="logTitle">运行日志</h3>
+        <span class="log-path" id="logPath"></span>
+        <button type="button" class="pick-btn" id="logRefresh">刷新</button>
+        <button type="button" class="pick-btn" id="logOpen">打开日志文件</button>
+        <button type="button" class="pick-btn" id="logCopy">复制</button>
+        <button type="button" class="log-close" id="logClose" aria-label="关闭">×</button>
+      </header>
+      <pre class="log-body" id="logBody"></pre>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer" aria-live="assertive"></div>
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='motion.js') }}" defer></script>
+</body>
+</html>

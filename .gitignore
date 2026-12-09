@@ -1,0 +1,28 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# 运行数据（用户上传件、缩略图、成品、日志）
+data/
+dist/data/
+
+# PyInstaller 构建中间产物（保留 dist/File-print.exe 本体）
+build/
+*.manifest
+
+# 本地验证截图与临时产物
+.workbuddy/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini
