@@ -2,6 +2,7 @@
 
 import sys
 
+import app as app_module
 from core import webview2
 
 
@@ -89,3 +90,31 @@ def test_installer_found_next_to_exe(monkeypatch, tmp_path):
     offline.write_bytes(b"MZ")
     monkeypatch.setattr(webview2, "_search_roots", lambda: [exe_dir, exe_dir / "vendor"])
     assert webview2._installer_candidates() == [offline]
+
+def test_native_failure_exits_without_browser_fallback(monkeypatch):
+    class StubLogger:
+        def info(self, *args, **kwargs):
+            pass
+
+        def exception(self, *args, **kwargs):
+            pass
+
+    reports = []
+    monkeypatch.setattr(sys, "argv", ["app.py"])
+    monkeypatch.setattr(app_module.applog, "setup", lambda: StubLogger())
+    monkeypatch.setattr(app_module.storage, "cleanup", lambda *args, **kwargs: None)
+    monkeypatch.setattr(app_module, "_pick_port", lambda requested: requested)
+    monkeypatch.setattr(app_module.printing, "_find_sumatra", lambda: None)
+    monkeypatch.setattr(app_module, "_native_status", lambda: "test")
+    monkeypatch.setattr(app_module, "_serve", lambda *args, **kwargs: None)
+    monkeypatch.setattr(app_module, "_wait_server", lambda *args, **kwargs: True)
+
+    def fail_native(url):
+        raise RuntimeError("native boom")
+
+    monkeypatch.setattr(app_module, "_run_native", fail_native)
+    monkeypatch.setattr(app_module, "_report_native_failure", reports.append)
+    assert app_module.main() != 0
+    assert len(reports) == 1
+    assert not hasattr(app_module, "webbrowser")
+    assert not hasattr(app_module, "_run_browser")

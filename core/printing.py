@@ -23,6 +23,11 @@ def _hidden_kwargs() -> dict[str, Any]:
     return {}
 
 
+def hidden_kwargs() -> dict[str, Any]:
+    """供打印任务模块复用隐藏窗口参数。"""
+    return _hidden_kwargs()
+
+
 def _clean_printers(names: list[str]) -> list[str]:
     result: list[str] = []
     seen: set[str] = set()
@@ -98,6 +103,11 @@ def list_printers() -> list[str]:
             pass
 
     return _clean_printers(names)
+
+
+def find_sumatra() -> str | None:
+    """返回 SumatraPDF 路径的公共入口。"""
+    return _find_sumatra()
 
 
 def _find_sumatra() -> str | None:

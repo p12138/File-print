@@ -62,6 +62,9 @@ const state = {
   pp: { token: '', total: 0, index: 0, nup: 1, zoom: 1, fit: true, loading: false, size: [] },
 };
 
+let printPollTimer = 0;
+let printJobId = '';
+
 const els = {
   dropZone: $('dropZone'),
   fileInput: $('fileInput'),
@@ -117,6 +120,13 @@ const els = {
   printResultTitle: $('printResultTitle'),
   printResultMessage: $('printResultMessage'),
   printResultCommand: $('printResultCommand'),
+  printProgress: $('printProgress'),
+  printProgressPhase: $('printProgressPhase'),
+  printProgressCount: $('printProgressCount'),
+  printProgressFill: $('printProgressFill'),
+  printPauseBtn: $('printPauseBtn'),
+  printResumeBtn: $('printResumeBtn'),
+  printCancelBtn: $('printCancelBtn'),
   estimateSheets: $('estimateSheets'),
   estimateSource: $('estimateSource'),
   rangeWarning: $('rangeWarning'),
@@ -1530,17 +1540,208 @@ async function loadPrinters() {
   }
 }
 
+function stopPrintPolling() {
+  if (printPollTimer) {
+    window.clearTimeout(printPollTimer);
+    printPollTimer = 0;
+  }
+}
+
+function setPrintCancelButton(cancelling = false) {
+  els.printCancelBtn.disabled = cancelling;
+  els.printCancelBtn.textContent = cancelling ? '正在取消…' : '取消打印';
+}
+
+function setPrintPauseButtons(data) {
+  const paused = Boolean(data && (data.paused || data.state === 'paused'));
+  const canPause = Boolean(data && data.can_pause);
+  els.printPauseBtn.hidden = paused;
+  els.printResumeBtn.hidden = !paused;
+  els.printPauseBtn.disabled = !canPause;
+  els.printResumeBtn.disabled = !canPause;
+}
+
+function resetPrintButtons() {
+  els.printPauseBtn.hidden = false;
+  els.printResumeBtn.hidden = true;
+  els.printPauseBtn.disabled = false;
+  els.printResumeBtn.disabled = false;
+  setPrintCancelButton(false);
+}
+
+function renderPrintProgress(data) {
+  els.printProgress.hidden = false;
+  els.printProgressPhase.textContent = data.phase || '正在打印…';
+  const total = Number(data.pages_total) || 0;
+  const done = Number(data.pages_done) || 0;
+  const percent = Number(data.percent);
+  const width = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
+  els.printProgressCount.textContent = total > 0 && Number.isFinite(percent) ? `${Math.round(width)}%` : '';
+  els.printProgressFill.style.width = `${width}%`;
+  setPrintPauseButtons(data);
+}
+
+function finishPrintJob(data) {
+  stopPrintPolling();
+  printJobId = '';
+  els.printProgress.hidden = true;
+  resetPrintButtons();
+  setBusy('print', false);
+
+  if (data.state === 'done') {
+    showPrintResult(data, false);
+    toast(data.message || '打印任务已完成', 'success');
+    document.dispatchEvent(
+      new CustomEvent('pdfprint:done', { detail: { kind: 'print', ok: true } }),
+    );
+    return;
+  }
+
+  if (data.state === 'failed') {
+    showPrintResult(data, false);
+    toast(data.message || '打印失败', 'error');
+  } else {
+    toast('已取消打印', 'info');
+  }
+  document.dispatchEvent(
+    new CustomEvent('pdfprint:done', { detail: { kind: 'print', ok: false } }),
+  );
+}
+
+function abortPrintPolling(message) {
+  stopPrintPolling();
+  printJobId = '';
+  els.printProgress.hidden = true;
+  resetPrintButtons();
+  setBusy('print', false);
+  toast(message || '打印任务状态读取失败', 'error');
+  document.dispatchEvent(
+    new CustomEvent('pdfprint:done', { detail: { kind: 'print', ok: false } }),
+  );
+}
+
+async function pollPrintJob(jobId) {
+  if (printJobId !== jobId) return;
+  try {
+    const data = await api(`/api/print/${encodeURIComponent(jobId)}`);
+    if (printJobId !== jobId) return;
+    if (data.state === 'done' || data.state === 'failed' || data.state === 'cancelled') {
+      finishPrintJob(data);
+      return;
+    }
+    renderPrintProgress(data);
+    printPollTimer = window.setTimeout(() => pollPrintJob(jobId), 500);
+  } catch (error) {
+    if (printJobId !== jobId) return;
+    abortPrintPolling(error.message);
+  }
+}
+
+async function cancelPrint() {
+  if (!printJobId || els.printProgress.hidden) return;
+  const jobId = printJobId;
+  setPrintCancelButton(true);
+  try {
+    const data = await api(`/api/print/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
+    if (printJobId !== jobId) return;
+    if (!data.ok && data.state && ['done', 'cancelled', 'failed'].includes(data.state)) {
+      pollPrintJob(jobId);
+    }
+  } catch (error) {
+    if (printJobId !== jobId) return;
+    setPrintCancelButton(false);
+    toast(error.message, 'error');
+  }
+}
+
+async function pausePrint() {
+  if (!printJobId || els.printProgress.hidden) return;
+  const jobId = printJobId;
+  els.printPauseBtn.disabled = true;
+  try {
+    const data = await api(`/api/print/${encodeURIComponent(jobId)}/pause`, { method: 'POST' });
+    if (printJobId !== jobId) return;
+    if (!data.ok) {
+      toast(data.message || '无法暂停', 'error');
+      els.printPauseBtn.disabled = false;
+      return;
+    }
+    pollPrintJob(jobId);
+  } catch (error) {
+    if (printJobId !== jobId) return;
+    els.printPauseBtn.disabled = false;
+    toast(error.message, 'error');
+  }
+}
+
+async function resumePrint() {
+  if (!printJobId || els.printProgress.hidden) return;
+  const jobId = printJobId;
+  els.printResumeBtn.disabled = true;
+  try {
+    const data = await api(`/api/print/${encodeURIComponent(jobId)}/resume`, { method: 'POST' });
+    if (printJobId !== jobId) return;
+    if (!data.ok) {
+      toast(data.message || '无法继续', 'error');
+      els.printResumeBtn.disabled = false;
+      return;
+    }
+    pollPrintJob(jobId);
+  } catch (error) {
+    if (printJobId !== jobId) return;
+    els.printResumeBtn.disabled = false;
+    toast(error.message, 'error');
+  }
+}
+
 async function printPdf(dryRun) {
+  if (dryRun) {
+    if (state.busy) return;
+    if (!state.items.length || hasInvalidRanges()) {
+      toast('请先添加 PDF 并检查页码范围', 'error');
+      return;
+    }
+    els.testPrintBtn.disabled = true;
+    try {
+      const body = {
+        items: itemsPayload(),
+        opts: buildOpts(),
+        printer: els.printer.value,
+        copies: clampInt(els.copies.value, 1, 1, 99),
+        duplex: els.duplex.value,
+      };
+      body.dry_run = true;
+      const data = await api('/api/print', { method: 'POST', body: JSON.stringify(body) });
+      showPrintResult(data, dryRun);
+      if (data.ok) {
+        toast(dryRun ? '打印通道可用' : '打印任务已发送', 'success');
+      } else {
+        toast(data.message || '打印失败', 'error');
+      }
+      document.dispatchEvent(
+        new CustomEvent('pdfprint:done', {
+          detail: { kind: dryRun ? 'test' : 'print', ok: Boolean(data.ok) },
+        }),
+      );
+    } catch (error) {
+      toast(error.message, 'error');
+      document.dispatchEvent(
+        new CustomEvent('pdfprint:done', {
+          detail: { kind: dryRun ? 'test' : 'print', ok: false },
+        }),
+      );
+    } finally {
+      updateButtons();
+    }
+    return;
+  }
+
   if (state.busy) return;
   if (!state.items.length || hasInvalidRanges()) {
     toast('请先添加 PDF 并检查页码范围', 'error');
     return;
   }
-  if (dryRun) {
-    els.testPrintBtn.disabled = true;
-  } else {
-    setBusy('print', true);
-  }
+  setBusy('print', true);
   try {
     const body = {
       items: itemsPayload(),
@@ -1549,32 +1750,26 @@ async function printPdf(dryRun) {
       copies: clampInt(els.copies.value, 1, 1, 99),
       duplex: els.duplex.value,
     };
-    if (dryRun) body.dry_run = true;
     const data = await api('/api/print', { method: 'POST', body: JSON.stringify(body) });
-    showPrintResult(data, dryRun);
-    if (data.ok) {
-      toast(dryRun ? '打印通道可用' : '打印任务已发送', 'success');
-    } else {
-      toast(data.message || '打印失败', 'error');
-    }
-    document.dispatchEvent(
-      new CustomEvent('pdfprint:done', {
-        detail: { kind: dryRun ? 'test' : 'print', ok: Boolean(data.ok) },
-      }),
-    );
-  } catch (error) {
-    toast(error.message, 'error');
-    document.dispatchEvent(
-      new CustomEvent('pdfprint:done', {
-        detail: { kind: dryRun ? 'test' : 'print', ok: false },
-      }),
-    );
-  } finally {
-    if (dryRun) {
-      updateButtons();
-    } else {
+    if (!data.async || !data.job_id) {
+      showPrintResult(data, false);
+      toast(data.ok ? (data.message || '打印任务已发送') : (data.message || '打印失败'), data.ok ? 'success' : 'error');
+      document.dispatchEvent(
+        new CustomEvent('pdfprint:done', { detail: { kind: 'print', ok: Boolean(data.ok) } }),
+      );
       setBusy('print', false);
+      return;
     }
+
+    closePrintPreview();
+    stopPrintPolling();
+    printJobId = String(data.job_id);
+    els.printProgress.hidden = false;
+    setPrintCancelButton(false);
+    renderPrintProgress(data);
+    pollPrintJob(printJobId);
+  } catch (error) {
+    abortPrintPolling(error.message);
   }
 }/* ---------- 打印预览 ---------- */
 
@@ -1923,6 +2118,9 @@ function bindActions() {
   els.buildBtn.addEventListener('click', buildPdf);
   els.printBtn.addEventListener('click', () => printPdf(false));
   els.testPrintBtn.addEventListener('click', () => printPdf(true));
+  els.printCancelBtn.addEventListener('click', cancelPrint);
+  els.printPauseBtn.addEventListener('click', pausePrint);
+  els.printResumeBtn.addEventListener('click', resumePrint);
   els.refreshPrinters.addEventListener('click', loadPrinters);
   els.selectAll.addEventListener('change', toggleSelectAll);
   els.deleteSelected.addEventListener('click', deleteSelectedItems);

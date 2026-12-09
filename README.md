@@ -20,6 +20,7 @@
 - 交互动效：按压回弹、指针跟随高光、玻璃按钮反光、分段控件滑动底板、卡片悬浮菜单、搜索结果过渡、成功/失败状态确认
 - SumatraPDF → Ghostscript → Windows 默认程序三级打印通道
 - 打印通道干跑测试（只显示命令，不送印）
+- 打印进度（页级）、一键取消、暂停 / 继续。
 
 ## 格式转换说明（第二版）
 
@@ -56,7 +57,7 @@ pip install -r requirements.txt
 
 ### 免 Python 运行（推荐）
 
-下载发布页的 `File-print-vX.Y.Z.zip`，解压后双击文件夹里的 `File-print.exe`。压缩包已内置 Python 运行时、WebView2 窗口宿主与全部依赖，无需安装 Python、**也不会打开系统浏览器**：程序直接弹出自己的应用窗口，界面就是原生桌面应用。
+下载发布页的 `File-print-vX.Y.Z.zip`，解压后双击文件夹里的 `File-print.exe`。压缩包已内置 Python 运行时、WebView2 窗口宿主与全部依赖，无需安装 Python、**仅支持桌面内嵌窗口**：程序直接弹出自己的应用窗口，界面就是原生桌面应用。
 
 > 必须保持解压后的目录结构（`File-print.exe` 与 `_internal/` 在同一层），不要把 exe 单独拷出来。
 
@@ -64,8 +65,8 @@ pip install -r requirements.txt
 - 关闭应用窗口即退出程序（无控制台窗口残留）
 - 默认端口 8765；若被占用会自动顺延到 8766、8767…（仅本机回环，不对外开放）
 - 程序会在 exe 所在目录创建 `data/`，用于存放上传件、缩略图与成品
-- 生成 PDF 时不走浏览器下载，而是弹原生「另存为」对话框
-- 窗口依赖 Microsoft Edge WebView2 Runtime；Win10 较新版本与 Win11 默认已安装。缺失时程序会先自动静默安装内置的引导安装器（需联网），失败则弹窗说明并回退到系统浏览器
+- 生成 PDF 时弹原生「另存为」对话框
+- 窗口依赖 Microsoft Edge WebView2 Runtime；Win10 较新版本与 Win11 默认已安装。缺失时程序会先自动静默安装内置的引导安装器（需联网），失败则弹窗说明并以非零状态退出
 - **不能联网的电脑**：下载 [WebView2 离线安装包（x64，约 280MB）](https://go.microsoft.com/fwlink/?linkid=2124701)，重命名为 `MicrosoftEdgeWebView2RuntimeInstallerX64.exe` 放到 `File-print.exe` 同目录，程序检测到后会自动离线安装；也可以直接双击离线安装包装一次（机器级永久生效）
 
 ### 源码运行
@@ -76,16 +77,10 @@ pip install -r requirements.txt
 python app.py
 ```
 
-默认使用内嵌应用窗口（需要 `pywebview` + WebView2）。可用 `--port` 指定端口：
+程序仅支持桌面内嵌窗口（需要 `pywebview` + WebView2）。可用 `--port` 指定端口：
 
 ```bat
 python app.py --port 9000
-```
-
-如果只想用系统浏览器打开，加 `--browser`：
-
-```bat
-python app.py --browser
 ```
 
 ## 使用
@@ -210,9 +205,10 @@ python -m pytest tests -q
 ## 已知限制
 
 - 仅支持未加密的 PDF；需要密码的文件会被拒绝
-- 单文件与总上传大小限制为 512MB
+- 单文件与总上传大小限制为 10GB
 - 打印依赖本机已安装的 SumatraPDF、Ghostscript 或默认 PDF 程序
 - ShellExecute 通道不支持份数与双面
+- 为保证页级进度，打印会按页分段送印（最多约 20 段，即多个 Windows 打印作业）；取消只能拦住尚未送印的页，已进入打印队列的页仍可能被打出来。
+- 暂停在分段边界生效（当前正在送印的这一段会送完），暂停期间不占打印机；继续后从下一段接着送。
 - 前端仅适配 Light 模式
 - 发布包为 onedir 文件夹（zip 分发），需保持 `File-print.exe` 与 `_internal/` 同级，不能只拷 exe
-- 浏览器若拦截“自动下载多个文件”，可用操作条上的「下载成品 PDF」手动保存

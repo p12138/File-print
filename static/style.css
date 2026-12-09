@@ -2117,3 +2117,104 @@ body.has-modal {
 .file-pages.is-invalid {
   background: #fff;
 }
+
+/* ---------- 打印进度 ---------- */
+
+.print-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--sys-fill-quaternary);
+}
+
+.print-progress[hidden] {
+  display: none;
+}
+
+.print-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--label);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.print-progress-count {
+  flex: none;
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.print-progress-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--sys-fill-secondary);
+}
+
+.print-progress-fill {
+  width: 0;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--blue);
+  transition: width .25s var(--ease);
+}
+
+.print-progress-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.print-progress-actions [hidden] {
+  display: none;
+}
+
+.print-progress-btn {
+  flex: none;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--separator);
+  background: transparent;
+  color: var(--label);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.print-progress-btn:hover:not(:disabled) {
+  background: var(--sys-fill-secondary);
+}
+
+.print-progress-btn:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.print-progress-cancel {
+  flex: none;
+  margin-left: auto;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--separator);
+  background: transparent;
+  color: var(--red);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.print-progress-cancel:hover:not(:disabled) {
+  background: rgba(255, 59, 48, .08);
+}
+
+.print-progress-cancel:disabled {
+  opacity: .5;
+  cursor: default;
+}

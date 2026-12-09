@@ -552,7 +552,14 @@ def _draw_watermark(page: pymupdf.Page, opts: dict[str, Any]) -> None:
     )
 
 
-def impose(items: list[dict[str, Any]], opts: dict[str, Any] | None, out_path: str) -> dict[str, Any]:
+def impose(
+    items: list[dict[str, Any]],
+    opts: dict[str, Any] | None,
+    out_path: str,
+    on_progress=None,
+    check_cancel=None,
+    check_pause=None,
+) -> dict[str, Any]:
     """把多个 PDF 按 N-up 拼到新 PDF，保留源页矢量内容。"""
 
     normalized = _normalize_opts(opts)
@@ -648,6 +655,10 @@ def impose(items: list[dict[str, Any]], opts: dict[str, Any] | None, out_path: s
         global_page_index = 0
 
         for sheet_index, sheet_sources in enumerate(sheet_sources_list):
+            if check_cancel:
+                check_cancel()
+            if check_pause:
+                check_pause()
             page = out_doc.new_page(width=sheet_width, height=sheet_height)
 
             for cell_index, source in enumerate(sheet_sources):
@@ -756,6 +767,9 @@ def impose(items: list[dict[str, Any]], opts: dict[str, Any] | None, out_path: s
                         fontsize=float(sheet_config["size"]),
                         color=(0.35, 0.35, 0.35),
                     )
+
+            if on_progress:
+                on_progress(sheet_index + 1, sheet_count)
 
         out_doc.save(str(output), garbage=4, deflate=True)
         saved = True

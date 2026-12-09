@@ -11,7 +11,6 @@ import sys
 import threading
 import subprocess
 import time
-import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -21,17 +20,17 @@ from werkzeug.exceptions import HTTPException
 
 from core import applog
 from core import impose as impose_core
-from core import printing, sorting, storage, webview2
+from core import printing, print_jobs, sorting, storage, webview2
 from core import converters, images
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 512 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = storage.MAX_REQUEST_BYTES
 app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.json.ensure_ascii = False
 
 _JOB_RE = re.compile(r"^[0-9a-f]{32}$")
-VERSION = "v2.0.3"
+VERSION = "v2.0.4"
 _LOG_DETAIL_LIMIT = 800
 # 一次文件夹导入的硬上限：再多就该分批来，否则缩略图生成会把页面拖到看起来卡死。
 FOLDER_IMPORT_MAX = 2000
@@ -465,40 +464,62 @@ def api_print():
         body = _json_body()
         items = _resolve_items(body.get("items"))
         options = _opts(body)
-        impose_result = impose_core.impose(items, options, str(output))
         printer_name = str(body.get("printer", "") or "")
         copies = body.get("copies", 1)
         duplex = str(body.get("duplex", "simplex") or "simplex")
         dry_run = _as_bool(body.get("dry_run", False))
-        applog.get().info(
-            "拼版 %s 份 → %s 页 / %s 张纸 · %s %s · 用时 %sms",
-            len(items), impose_result["source_pages"], impose_result["paper_sheets"],
-            options.get("paper", "auto"),
-            "横向" if options.get("orientation") == "landscape" else "纵向",
-            round((time.perf_counter() - started) * 1000),
+
+        if dry_run:
+            impose_result = impose_core.impose(items, options, str(output))
+            applog.get().info(
+                "拼版 %s 份 → %s 页 / %s 张纸 · %s %s · 用时 %sms",
+                len(items), impose_result["source_pages"], impose_result["paper_sheets"],
+                options.get("paper", "auto"),
+                "横向" if options.get("orientation") == "landscape" else "纵向",
+                round((time.perf_counter() - started) * 1000),
+            )
+            result = printing.print_pdf(
+                str(output),
+                printer_name,
+                copies=copies,
+                duplex=duplex,
+                dry_run=True,
+            )
+            logger = applog.get()
+            logger.info(
+                "打印 → %s · duplex=%s · 通道=%s",
+                printer_name or "未选择", duplex, result.get("method", "none"),
+            )
+            if result.get("cmd"):
+                logger.info("cmd: %s", str(result["cmd"])[:_LOG_DETAIL_LIMIT])
+            if result.get("message"):
+                logger.info("打印结果: %s", str(result["message"])[:_LOG_DETAIL_LIMIT])
+            if not result.get("ok"):
+                logger.error("[ERROR] 打印失败：%s", str(result.get("message", ""))[:_LOG_DETAIL_LIMIT])
+            payload = dict(result)
+            payload["job_id"] = job_id
+            payload["download"] = f"/files/{job_id}.pdf"
+            return jsonify(payload)
+
+        job = print_jobs.create_job(job_id)
+        threading.Thread(
+            target=print_jobs.run_job,
+            args=(job, items, options, str(output), printer_name, copies, duplex),
+            daemon=True,
+        ).start()
+        return jsonify(
+            {
+                "ok": True,
+                "async": True,
+                "job_id": job_id,
+                "state": "imposing",
+                "percent": 0,
+                "pages_total": 0,
+                "pages_done": 0,
+                "phase": "正在拼版…",
+                "download": f"/files/{job_id}.pdf",
+            }
         )
-        result = printing.print_pdf(
-            str(output),
-            printer_name,
-            copies=copies,
-            duplex=duplex,
-            dry_run=dry_run,
-        )
-        logger = applog.get()
-        logger.info(
-            "打印 → %s · duplex=%s · 通道=%s",
-            printer_name or "未选择", duplex, result.get("method", "none"),
-        )
-        if result.get("cmd"):
-            logger.info("cmd: %s", str(result["cmd"])[:_LOG_DETAIL_LIMIT])
-        if result.get("message"):
-            logger.info("打印结果: %s", str(result["message"])[:_LOG_DETAIL_LIMIT])
-        if not result.get("ok"):
-            logger.error("[ERROR] 打印失败：%s", str(result.get("message", ""))[:_LOG_DETAIL_LIMIT])
-        payload = dict(result)
-        payload["job_id"] = job_id
-        payload["download"] = f"/files/{job_id}.pdf"
-        return jsonify(payload)
     except ValueError as exc:
         _remove_quietly(output)
         return _error(str(exc), 400)
@@ -506,6 +527,79 @@ def api_print():
         applog.get().exception("打印任务生成失败")
         _remove_quietly(output)
         return _error(f"打印任务生成失败：{exc}", 500)
+
+
+@app.get("/api/print/<job_id>")
+def api_print_status(job_id: str):
+    if not _JOB_RE.fullmatch(str(job_id)):
+        return _error("打印任务不存在或已结束", 404)
+    snapshot = print_jobs.snapshot(job_id)
+    if snapshot is None:
+        return _error("打印任务不存在或已结束", 404)
+    snapshot["download"] = f"/files/{job_id}.pdf"
+    return jsonify(snapshot)
+
+
+@app.post("/api/print/<job_id>/cancel")
+def api_print_cancel(job_id: str):
+    if not _JOB_RE.fullmatch(str(job_id)):
+        return _error("打印任务不存在或已结束", 404)
+    job = print_jobs.get_job(job_id)
+    if job is None:
+        return _error("打印任务不存在或已结束", 404)
+    state = job.to_dict().get("state")
+    if state in {"done", "cancelled", "failed"}:
+        return jsonify({"ok": False, "state": state, "message": "任务已结束"})
+    job.cancel()
+    return jsonify({"ok": True, "state": "cancelling", "message": "正在取消…"})
+
+
+@app.post("/api/print/<job_id>/pause")
+def api_print_pause(job_id: str):
+    if not _JOB_RE.fullmatch(str(job_id)):
+        return _error("打印任务不存在或已结束", 404)
+    job = print_jobs.get_job(job_id)
+    if job is None:
+        return _error("打印任务不存在或已结束", 404)
+    state = job.to_dict().get("state")
+    if state in {"done", "cancelled", "failed"}:
+        return jsonify({"ok": False, "state": state, "message": "任务已结束"})
+    if job.pause():
+        return jsonify({"ok": True, "state": "paused", "message": "已暂停"})
+    return jsonify(
+        {
+            "ok": False,
+            "state": job.to_dict().get("state"),
+            "message": "当前状态无法暂停",
+        }
+    )
+
+
+@app.post("/api/print/<job_id>/resume")
+def api_print_resume(job_id: str):
+    if not _JOB_RE.fullmatch(str(job_id)):
+        return _error("打印任务不存在或已结束", 404)
+    job = print_jobs.get_job(job_id)
+    if job is None:
+        return _error("打印任务不存在或已结束", 404)
+    state = job.to_dict().get("state")
+    if state in {"done", "cancelled", "failed"}:
+        return jsonify({"ok": False, "state": state, "message": "任务已结束"})
+    if job.resume():
+        return jsonify(
+            {
+                "ok": True,
+                "state": job.to_dict().get("state"),
+                "message": "已继续",
+            }
+        )
+    return jsonify(
+        {
+            "ok": False,
+            "state": job.to_dict().get("state"),
+            "message": "任务未暂停",
+        }
+    )
 
 
 @app.delete("/api/items")
@@ -561,7 +655,7 @@ def download_file(job_id: str):
 
 @app.errorhandler(413)
 def too_large(_error_value):
-    return _error("上传文件总大小超过 512MB 限制", 413)
+    return _error(f"上传文件总大小超过 {storage.MAX_UPLOAD_LABEL} 限制", 413)
 
 
 @app.errorhandler(404)
@@ -770,36 +864,28 @@ def _wait_server(url: str, timeout: float = 30.0) -> bool:
     return False
 
 
-def _run_browser(url: str) -> None:
-    webbrowser.open(url)
-    print("已用系统浏览器打开。关闭本窗口即停止服务。")
-    try:
-        while True:
-            time.sleep(3600)
-    except KeyboardInterrupt:
-        pass
-
-
 def _report_native_failure(exc: BaseException) -> None:
-    """内嵌窗口起不来时给出可见提示。
-
-    以前这里只 print 一行就直接开浏览器，用户看到的是一个网页，以为「程序
-    变成了网页版」。降级可以，但必须让人看见降级原因，否则问题会被藏起来。
-    """
     detail = f"{type(exc).__name__}: {exc}"
-    print(f"内嵌窗口不可用（{detail}），改用系统浏览器。")
-    if not getattr(sys, "frozen", False):
-        return
+    try:
+        log_path = applog.path()
+    except Exception:  # noqa: BLE001
+        log_path = '日志路径不可用'
+    message = "\n".join([
+        '内嵌窗口启动失败，程序无法继续。',
+        "",
+        '原因：' + detail,
+        "",
+        '详细日志：' + log_path,
+    ])
+    print(message)
     try:
         import ctypes
 
         ctypes.windll.user32.MessageBoxW(
             None,
-            "内嵌窗口启动失败，已临时改用系统浏览器。\n\n"
-            f"原因：{detail}\n\n"
-            f"详细日志：{applog.path()}",
+            message,
             "File-print",
-            0x30,  # MB_ICONWARNING
+            0x10,  # MB_ICONERROR
         )
     except Exception:  # noqa: BLE001
         pass
@@ -870,14 +956,9 @@ def _setup_frozen_env() -> None:
     sys.excepthook = hook
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(description="File-print")
     parser.add_argument("--port", type=int, default=8765, help="监听端口，默认 8765")
-    parser.add_argument(
-        "--browser",
-        action="store_true",
-        help="用系统浏览器打开（默认使用内嵌应用窗口）",
-    )
     args = parser.parse_args()
 
     if getattr(sys, "frozen", False):
@@ -896,7 +977,6 @@ def main() -> None:
 
     print("=" * 52)
     print("  File-print")
-    print(f"  服务地址：{url}")
     print(f"  数据目录：{storage.DATA_DIR}")
     print("=" * 52)
 
@@ -905,18 +985,16 @@ def main() -> None:
 
     if not _wait_server(url):
         print("服务启动失败：端口无响应。")
-        return
+        return 1
 
-    if not args.browser:
-        try:
-            _run_native(url)
-            return
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("内嵌窗口启动失败")
-            _report_native_failure(exc)
-
-    _run_browser(url)
+    try:
+        _run_native(url)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("内嵌窗口启动失败")
+        _report_native_failure(exc)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

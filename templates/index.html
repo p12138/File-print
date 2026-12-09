@@ -369,6 +369,15 @@
               <div class="print-result-message" id="printResultMessage"></div>
               <code id="printResultCommand" hidden></code>
             </div>
+            <div class="print-progress" id="printProgress" hidden>
+              <div class="print-progress-head"><span id="printProgressPhase">正在拼版…</span><span class="print-progress-count" id="printProgressCount"></span></div>
+              <div class="print-progress-track"><div class="print-progress-fill" id="printProgressFill"></div></div>
+              <div class="print-progress-actions">
+                <button type="button" class="print-progress-btn" id="printPauseBtn">暂停</button>
+                <button type="button" class="print-progress-btn" id="printResumeBtn" hidden>继续</button>
+                <button type="button" class="print-progress-cancel" id="printCancelBtn">取消打印</button>
+              </div>
+            </div>
           </section>
         </div>
       </aside>

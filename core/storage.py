@@ -28,7 +28,13 @@ THUMB_DIR = DATA_DIR / "thumbs"
 for _directory in (DATA_DIR, UPLOAD_DIR, OUT_DIR, THUMB_DIR):
     _directory.mkdir(parents=True, exist_ok=True)
 
-MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+# 单文件与单次上传总大小上限，改这里即可全局生效
+MAX_UPLOAD_GB = 10
+MAX_UPLOAD_BYTES = MAX_UPLOAD_GB * 1024 ** 3
+MAX_UPLOAD_LABEL = f"{MAX_UPLOAD_GB}GB"
+# Extra room for multipart boundaries and part headers; content limits unchanged.
+MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES
 ITEMS: dict[str, dict[str, Any]] = {}
 _LOCK = threading.RLock()
 _JOB_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -74,7 +80,7 @@ def save_upload(file_storage: FileStorage) -> dict[str, Any]:
 
     content_length = getattr(file_storage, "content_length", None)
     if content_length and int(content_length) > MAX_UPLOAD_BYTES:
-        raise ValueError("单个文件超过 512MB 限制")
+        raise ValueError(f"单个文件超过 {MAX_UPLOAD_LABEL} 限制")
 
     item_id = uuid.uuid4().hex
     pdf_path = UPLOAD_DIR / f"{item_id}.pdf"
@@ -88,7 +94,7 @@ def save_upload(file_storage: FileStorage) -> dict[str, Any]:
         if size <= 0:
             raise ValueError(f"“{display_name}”是空文件")
         if size > MAX_UPLOAD_BYTES:
-            raise ValueError(f"“{display_name}”超过 512MB 限制")
+            raise ValueError(f"“{display_name}”超过 {MAX_UPLOAD_LABEL} 限制")
 
         engine = "原文件"
         if is_pdf:
