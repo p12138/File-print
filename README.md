@@ -57,11 +57,11 @@ pip install -r requirements.txt
 
 ### 免 Python 运行（推荐）
 
-下载发布页的 `File-print-vX.Y.Z.zip`，解压后双击文件夹里的 `File-print.exe`。压缩包已内置 Python 运行时、WebView2 窗口宿主与全部依赖，无需安装 Python、**仅支持桌面内嵌窗口**：程序直接弹出自己的应用窗口，界面就是原生桌面应用。
+下载发布页的 `File-print-vX.Y.Z.exe`，双击即可运行。单个 exe 已内置 Python 运行时、WebView2 窗口宿主与全部依赖，无需安装 Python、**仅支持桌面内嵌窗口**：程序直接弹出自己的应用窗口，界面就是原生桌面应用。
 
-> 必须保持解压后的目录结构（`File-print.exe` 与 `_internal/` 在同一层），不要把 exe 单独拷出来。
+> 程序会在 exe 所在目录创建 `data/`；移动 exe 时把 `data/` 一起带走，否则历史文件会留在原处。
 
-- 启动约 1 秒（onedir 布局，无需解包）
+- 启动约 2.5 秒（单文件形态，每次启动会把内置依赖解包到临时目录）
 - 关闭应用窗口即退出程序（无控制台窗口残留）
 - 默认端口 8765；若被占用会自动顺延到 8766、8767…（仅本机回环，不对外开放）
 - 程序会在 exe 所在目录创建 `data/`，用于存放上传件、缩略图与成品
@@ -158,10 +158,10 @@ pip install -r requirements.txt pyinstaller
 pyinstaller --noconfirm File-print.spec
 ```
 
-产物在 `dist/File-print/`（`File-print.exe` + `_internal/`，合计约 95MB；exe 本体 8.4MB）。已剔除 MuPDF 版面分析的 ONNX 模型、numpy、PIL 的 AVIF 解码器、MuPDF 开发头文件与 OpenSSL。
+产物在 `dist/File-print.exe`（单个文件，约 46MB）。已剔除 MuPDF 版面分析的 ONNX 模型、numpy、PIL 的 AVIF 解码器、MuPDF 开发头文件与 OpenSSL。
 
-- **onedir（发布用）**：设 `FILE_PRINT_ONEDIR=1`，启动约 1 秒；分发时把整个 `dist/File-print/` 目录压成 `File-print-vX.Y.Z.zip`
-- **单文件**：不设该变量即走 onefile，产物为单个 exe（约 48MB），但每次启动都要解包到临时目录，约 2.5 秒
+- **单文件（发布用）**：默认构建即为此形态，产物是单个 `dist/File-print.exe`，分发时重命名为 `File-print-vX.Y.Z.exe`；启动约 2.5 秒
+- **onedir（自用／追启动速度）**：设 `FILE_PRINT_ONEDIR=1`，产物是 `dist/File-print/` 文件夹，启动约 1 秒，但分发时必须连同 `_internal/` 一起打包，不能只拷 exe
 - 图标由 `.workbuddy/make_icon.py` 生成
 
 ## 项目结构
@@ -211,4 +211,4 @@ python -m pytest tests -q
 - 为保证页级进度，打印会按页分段送印（最多约 20 段，即多个 Windows 打印作业）；取消只能拦住尚未送印的页，已进入打印队列的页仍可能被打出来。
 - 暂停在分段边界生效（当前正在送印的这一段会送完），暂停期间不占打印机；继续后从下一段接着送。
 - 前端仅适配 Light 模式
-- 发布包为 onedir 文件夹（zip 分发），需保持 `File-print.exe` 与 `_internal/` 同级，不能只拷 exe
+- 发布包为单文件 exe（`File-print-vX.Y.Z.exe`），双击即用；onedir 形态仅供自用，分发需保持 `File-print.exe` 与 `_internal/` 同级
