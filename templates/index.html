@@ -10,6 +10,37 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='motion.css') }}">
 </head>
 <body>
+  <script>
+    // ES5 兼容的降级检测：老机器缺 WebView2 时 pywebview 会用 IE 内核渲染，
+    // 主 JS（ES6+）完全无法执行，只有这段内联脚本能给出可见提示。
+    (function () {
+      function showBanner(title, detail) {
+        var bar = document.createElement('div');
+        bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;' +
+          'background:#b91c1c;color:#fff;font:14px/1.6 "Microsoft YaHei",sans-serif;' +
+          'padding:12px 18px;';
+        bar.innerHTML = '<strong>' + title + '</strong><br>' + detail;
+        document.body.insertBefore(bar, document.body.firstChild);
+      }
+      window.onerror = function (msg) {
+        showBanner('页面脚本运行出错，部分功能不可用。', String(msg));
+      };
+      function init() {
+        if (/Trident\/|MSIE /.test(navigator.userAgent)) {
+          showBanner(
+            '此电脑缺少 WebView2 运行时，当前以兼容模式显示，功能不可用。',
+            '请重新启动 File-print（会自动安装 WebView2），或到 ' +
+            'https://developer.microsoft.com/microsoft-edge/webview2/ 手动安装。'
+          );
+        }
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+      } else {
+        init();
+      }
+    })();
+  </script>
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">

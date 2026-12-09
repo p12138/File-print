@@ -21,7 +21,7 @@ from werkzeug.exceptions import HTTPException
 
 from core import applog
 from core import impose as impose_core
-from core import printing, sorting, storage
+from core import printing, sorting, storage, webview2
 from core import converters, images
 
 app = Flask(__name__)
@@ -31,7 +31,7 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.json.ensure_ascii = False
 
 _JOB_RE = re.compile(r"^[0-9a-f]{32}$")
-VERSION = "v2.0.0"
+VERSION = "v2.0.1"
 _LOG_DETAIL_LIMIT = 800
 # 一次文件夹导入的硬上限：再多就该分批来，否则缩略图生成会把页面拖到看起来卡死。
 FOLDER_IMPORT_MAX = 2000
@@ -811,10 +811,20 @@ def _native_status() -> str:
         import webview  # noqa: F401
     except Exception as exc:  # noqa: BLE001
         return f"不可用（{type(exc).__name__}: {exc}）"
-    return "ok"
+    version = webview2.runtime_version()
+    if version is None:
+        return "缺 WebView2（将尝试自动安装）"
+    return f"ok（WebView2 {version}）"
 
 
 def _run_native(url: str) -> None:
+    ok, reason = webview2.ensure_runtime()
+    applog.get().info("WebView2 自检：%s", reason)
+    if not ok:
+        raise RuntimeError(
+            f"{reason}。请到 https://developer.microsoft.com/microsoft-edge/webview2/ "
+            "下载「常青版安装器」安装后重试。"
+        )
     import webview
 
     api = DesktopApi()

@@ -3,7 +3,7 @@ import os
 
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('templates', 'templates'), ('static', 'static'), ('vendor/SumatraPDF.exe', 'vendor')]
+datas = [('templates', 'templates'), ('static', 'static'), ('vendor/SumatraPDF.exe', 'vendor'), ('vendor/MicrosoftEdgeWebview2Setup.exe', 'vendor')]
 binaries = []
 # xlrd 只在函数内部 import，PyInstaller 静态扫描看不到，必须显式声明，
 # 否则打包后的 exe 读 .xls / .et 会报「缺少 XLS 解析组件」。
