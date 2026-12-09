@@ -84,19 +84,41 @@ def is_runtime_available() -> bool:
     return runtime_version() is not None and _net_framework_ok()
 
 
-def _installer_path() -> Path | None:
-    candidates: list[Path] = []
+_BOOTSTRAP = "MicrosoftEdgeWebview2Setup.exe"
+# 离线完整安装包（约 280MB，微软 fwlink 2124701 下载），给不能联网的机器：
+# 放到 File-print.exe 旁边即可被自动发现并静默安装。
+_OFFLINE = (
+    "MicrosoftEdgeWebView2RuntimeInstallerX64.exe",
+    "MicrosoftEdgeWebView2RuntimeInstaller.exe",
+)
+
+
+def _search_roots() -> list[Path]:
+    roots: list[Path] = []
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:  # PyInstaller 单文件模式，资源解包到临时目录
-        candidates.append(Path(meipass) / "vendor")
+        roots.append(Path(meipass) / "vendor")
     if getattr(sys, "frozen", False):
-        candidates.append(Path(sys.executable).resolve().parent / "vendor")
-    candidates.append(Path(__file__).resolve().parent.parent / "vendor")
-    for base in candidates:
-        exe = base / "MicrosoftEdgeWebview2Setup.exe"
-        if exe.is_file():
-            return exe
-    return None
+        exe_dir = Path(sys.executable).resolve().parent
+        roots.append(exe_dir)  # 离线安装包可直接放 exe 旁边
+        roots.append(exe_dir / "vendor")
+    roots.append(Path(__file__).resolve().parent.parent / "vendor")
+    return roots
+
+
+def _installer_candidates() -> list[Path]:
+    """按优先级返回候选安装器：离线包在前（不依赖网络），引导安装器兜底。"""
+    found: list[Path] = []
+    for root in _search_roots():
+        for name in _OFFLINE:
+            exe = root / name
+            if exe.is_file() and exe not in found:
+                found.append(exe)
+    for root in _search_roots():
+        exe = root / _BOOTSTRAP
+        if exe.is_file() and exe not in found:
+            found.append(exe)
+    return found
 
 
 def _run_silent_install(installer: Path, timeout: int = 600) -> bool:
@@ -130,15 +152,14 @@ def ensure_runtime() -> tuple[bool, str]:
     if not _net_framework_ok():
         return False, "缺少 .NET Framework 4.6.2 或更高版本"
 
-    installer = _installer_path()
-    if installer is None:
-        return False, "未内置 WebView2 安装器，需手动安装"
-    if not _run_silent_install(installer):
-        if is_runtime_available():  # 安装器报非零但实际装好了（偶见）
-            return True, f"WebView2 {runtime_version()}"
-        return False, "WebView2 自动安装失败，请手动安装"
-
-    version = runtime_version()
-    if version is None:
-        return False, "WebView2 安装后仍未检测到运行时"
-    return True, f"WebView2 {version}"
+    candidates = _installer_candidates()
+    if not candidates:
+        return False, "未找到 WebView2 安装器，需手动安装"
+    for installer in candidates:
+        if _run_silent_install(installer):
+            version = runtime_version()
+            if version is not None:
+                return True, f"WebView2 {version}"
+    if is_runtime_available():  # 安装器报非零但实际装好了（偶见）
+        return True, f"WebView2 {runtime_version()}"
+    return False, "WebView2 自动安装失败，请手动安装"

@@ -63,7 +63,8 @@ pip install -r requirements.txt
 - 默认端口 8765；若被占用会自动顺延到 8766、8767…（仅本机回环，不对外开放）
 - 程序会在 exe 所在目录创建 `data/`，用于存放上传件、缩略图与成品
 - 生成 PDF 时不走浏览器下载，而是弹原生「另存为」对话框
-- 窗口依赖系统自带的 Microsoft Edge WebView2 Runtime；Win10 较新版本与 Win11 默认已安装，缺失时程序自动回退到系统浏览器并给出提示
+- 窗口依赖 Microsoft Edge WebView2 Runtime；Win10 较新版本与 Win11 默认已安装。缺失时程序会先自动静默安装内置的引导安装器（需联网），失败则弹窗说明并回退到系统浏览器
+- **不能联网的电脑**：下载 [WebView2 离线安装包（x64，约 280MB）](https://go.microsoft.com/fwlink/?linkid=2124701)，重命名为 `MicrosoftEdgeWebView2RuntimeInstallerX64.exe` 放到 `File-print.exe` 同目录，程序检测到后会自动离线安装；也可以直接双击离线安装包装一次（机器级永久生效）
 
 ### 源码运行
 
