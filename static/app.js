@@ -1574,10 +1574,12 @@ function renderPrintProgress(data) {
   els.printProgressPhase.textContent = data.phase || '正在打印…';
   const total = Number(data.pages_total) || 0;
   const done = Number(data.pages_done) || 0;
+  const hasPercent = data.percent !== null && data.percent !== undefined && Number.isFinite(Number(data.percent));
   const percent = Number(data.percent);
-  const width = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
-  els.printProgressCount.textContent = total > 0 && Number.isFinite(percent) ? `${Math.round(width)}%` : '';
-  els.printProgressFill.style.width = `${width}%`;
+  const width = hasPercent ? Math.max(0, Math.min(100, percent)) : 0;
+  els.printProgressCount.textContent = total > 0 && hasPercent ? `${Math.round(width)}%` : '';
+  els.printProgressFill.style.width = hasPercent ? `${width}%` : '100%';
+  els.printProgressFill.classList.toggle('indeterminate', !hasPercent);
   setPrintPauseButtons(data);
 }
 

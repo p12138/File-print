@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 import subprocess
 import threading
@@ -16,36 +15,13 @@ import pymupdf
 from . import applog
 from . import impose as impose_core
 from . import printing
+from . import spooler
 
-MAX_PRINT_CHUNKS = 20
 _TERMINAL_STATES = {"done", "failed", "cancelled"}
 
 
 class PrintCancelled(Exception):
     """打印任务被用户取消。"""
-
-
-def plan_chunks(
-    pages: int,
-    duplex: str = "simplex",
-    max_chunks: int = MAX_PRINT_CHUNKS,
-) -> list[tuple[int, int]]:
-    """把成品页切成连续区间，双面时保证除末段外每段页数为偶数。"""
-
-    if pages <= 0:
-        return []
-    limit = max(1, int(max_chunks))
-    size = math.ceil(pages / limit)
-    if str(duplex or "").strip().lower() in {"long", "short"} and size % 2:
-        size += 1
-
-    chunks: list[tuple[int, int]] = []
-    first = 1
-    while first <= pages:
-        last = min(pages, first + size - 1)
-        chunks.append((first, last))
-        first = last + 1
-    return chunks
 
 
 def kill_process_tree(proc: Any) -> None:
@@ -93,6 +69,9 @@ class PrintJob:
     paused: threading.Event = field(default_factory=threading.Event, repr=False)
     state_before_pause: str = field(default="", repr=False)
     process: Any = field(default=None, repr=False)
+    _spooler_job_id: int | None = field(default=None, repr=False)
+    _printer_name: str = field(default="", repr=False)
+    _spooler_cancel_attempted: bool = field(default=False, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     def set(self, **fields: Any) -> None:
@@ -133,7 +112,31 @@ class PrintJob:
                 return
             time.sleep(0.12)
 
+    def _cancel_spooler_job(self) -> None:
+        with self._lock:
+            job_id = self._spooler_job_id
+            printer_name = self._printer_name
+            if (
+                job_id is None
+                or not printer_name
+                or self._spooler_cancel_attempted
+            ):
+                return
+            self._spooler_cancel_attempted = True
+        try:
+            ok = spooler.cancel_job(printer_name, job_id)
+        except Exception as exc:
+            ok = False
+            applog.get().warning("spooler cancel exception for job %s: %s", job_id, exc)
+        if not ok:
+            applog.get().warning(
+                "spooler cancel failed for job %s on %r; continuing taskkill",
+                job_id,
+                printer_name,
+            )
+
     def pause(self) -> bool:
+        action: tuple[str, int] | None = None
         with self._lock:
             if self.paused.is_set():
                 return True
@@ -142,10 +145,23 @@ class PrintJob:
             self.state_before_pause = self.state
             self.paused.set()
             self.state = "paused"
-            self.phase = "已暂停（当前这一段会送完）"
-            return True
+            self.phase = "已暂停"
+            if self._spooler_job_id is not None and self._printer_name:
+                action = (self._printer_name, self._spooler_job_id)
+        if action is not None:
+            try:
+                ok = spooler.pause_job(*action)
+            except Exception as exc:
+                ok = False
+                applog.get().warning("spooler pause exception: %s", exc)
+            if not ok:
+                applog.get().warning(
+                    "spooler pause failed for job %s on %r", action[1], action[0]
+                )
+        return True
 
     def resume(self) -> bool:
+        action: tuple[str, int] | None = None
         with self._lock:
             if not self.paused.is_set():
                 return False
@@ -153,15 +169,28 @@ class PrintJob:
             self.state = self.state_before_pause or "printing"
             if self.state == "imposing":
                 self.phase = "正在拼版…"
-            elif self.pages_total:
+            elif self.pages_total > 0:
                 self.phase = f"正在打印 {self.pages_done}/{self.pages_total} 页"
             else:
-                self.phase = "正在发送打印任务…"
+                self.phase = "正在打印…"
             self.state_before_pause = ""
-            return True
+            if self._spooler_job_id is not None and self._printer_name:
+                action = (self._printer_name, self._spooler_job_id)
+        if action is not None:
+            try:
+                ok = spooler.resume_job(*action)
+            except Exception as exc:
+                ok = False
+                applog.get().warning("spooler resume exception: %s", exc)
+            if not ok:
+                applog.get().warning(
+                    "spooler resume failed for job %s on %r", action[1], action[0]
+                )
+        return True
 
     def cancel(self) -> None:
         self.cancel_event.set()
+        self._cancel_spooler_job()
         with self._lock:
             proc = self.process
         if proc is not None and proc.poll() is None:
@@ -296,83 +325,265 @@ def run_job(
             percent=0,
         )
 
+        job.set(_printer_name=printer_name)
         sumatra = printing.find_sumatra()
         if sumatra and printer_name:
-            chunks = plan_chunks(pages, duplex_mode)
-            commands: list[str] = []
-            for copy_index in range(copy_count):
-                job.wait_if_paused()
-                for first, last in chunks:
-                    job.wait_if_paused()
-                    job.raise_if_cancelled()
-                    settings = [f"{first}-{last}", "fit"]
-                    if duplex_mode == "long":
-                        settings.append("duplexlong")
-                    elif duplex_mode == "short":
-                        settings.append("duplexshort")
-                    args = [
-                        sumatra,
-                        "-print-to",
-                        printer_name,
-                        "-print-settings",
-                        ",".join(settings),
-                        "-silent",
-                        out_path,
-                    ]
-                    commands.append(subprocess.list2cmdline(args))
-                    job.set(cmd="\n".join(commands))
-                    proc = subprocess.Popen(
-                        args,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        **printing.hidden_kwargs(),
-                    )
-                    job.set(process=proc)
-                    try:
-                        while proc.poll() is None:
-                            if job.cancel_event.is_set():
-                                kill_process_tree(proc)
-                                raise PrintCancelled()
-                            time.sleep(0.15)
-                        job.raise_if_cancelled()
-                        detail = ""
-                        if proc.stderr is not None:
+            try:
+                existing_jobs = spooler.list_jobs(printer_name)
+                baseline_ok = (
+                    getattr(spooler, "_last_list_ok", None) is not False
+                )
+            except Exception as exc:
+                existing_jobs = []
+                baseline_ok = False
+                applog.get().warning("spooler baseline failed: %s", exc)
+            existing_ids = {
+                int(item.get("job_id"))
+                for item in existing_jobs
+                if item.get("job_id") is not None
+            }
+
+            settings: list[str] = []
+            if copy_count > 1:
+                settings.append(f"{copy_count}x")
+            settings.append("fit")
+            if duplex_mode == "long":
+                settings.append("duplexlong")
+            elif duplex_mode == "short":
+                settings.append("duplexshort")
+            args = [
+                sumatra,
+                "-print-to",
+                printer_name,
+                "-print-settings",
+                ",".join(settings),
+                "-silent",
+                out_path,
+            ]
+            job.set(cmd=subprocess.list2cmdline(args))
+
+            proc = subprocess.Popen(
+                args,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **printing.hidden_kwargs(),
+            )
+            job.set(process=proc)
+            try:
+                def sumatra_failure() -> RuntimeError:
+                    detail = ""
+                    if proc.stderr is not None and proc.poll() is not None:
+                        try:
                             detail = (proc.stderr.read() or "").strip()
-                        if proc.returncode != 0:
-                            raise RuntimeError(
-                                "SumatraPDF 打印失败："
-                                + (detail or f"退出码 {proc.returncode}")
+                        except Exception:
+                            detail = ""
+                    return RuntimeError(
+                        "SumatraPDF 打印失败："
+                        + (detail or f"退出码 {proc.returncode}")
+                    )
+
+                spooler_job_id: int | None = None
+                degraded_reason: str | None = None
+                discovery_deadline = time.monotonic() + 30.0
+                while spooler_job_id is None and degraded_reason is None:
+                    if job.cancel_event.is_set():
+                        job._cancel_spooler_job()
+                        kill_process_tree(proc)
+                        raise PrintCancelled()
+
+                    if baseline_ok:
+                        try:
+                            current_jobs = spooler.list_jobs(printer_name)
+                            if getattr(spooler, "_last_list_ok", None) is False:
+                                degraded_reason = "无法读取打印队列"
+                                break
+                        except Exception as exc:
+                            applog.get().warning("spooler discovery failed: %s", exc)
+                            degraded_reason = "无法读取打印队列"
+                            break
+                        new_ids = [
+                            int(item.get("job_id"))
+                            for item in current_jobs
+                            if item.get("job_id") is not None
+                            and int(item.get("job_id")) not in existing_ids
+                        ]
+                        if new_ids:
+                            spooler_job_id = min(new_ids)
+                            job.set(_spooler_job_id=spooler_job_id)
+                            applog.get().info(
+                                "spooler job id=%s printer=%r document=%r",
+                                spooler_job_id,
+                                printer_name,
+                                next(
+                                    (
+                                        item.get("document", "")
+                                        for item in current_jobs
+                                        if int(item.get("job_id", -1)) == spooler_job_id
+                                    ),
+                                    "",
+                                ),
                             )
-                    finally:
-                        job.set(process=None)
-                        if proc.stderr is not None:
-                            try:
-                                proc.stderr.close()
-                            except Exception:
-                                pass
+                            if job.is_paused():
+                                try:
+                                    paused_ok = spooler.pause_job(
+                                        printer_name, spooler_job_id
+                                    )
+                                except Exception as exc:
+                                    paused_ok = False
+                                    applog.get().warning(
+                                        "spooler pause exception: %s", exc
+                                    )
+                                if not paused_ok:
+                                    applog.get().warning(
+                                        "spooler pause failed for job %s on %r",
+                                        spooler_job_id,
+                                        printer_name,
+                                    )
+                            break
 
-                    pages_done = copy_index * pages + last
-                    job.print_progress(pages_done, pages_total)
+                    return_code = proc.poll()
+                    if return_code is not None:
+                        if return_code != 0:
+                            raise sumatra_failure()
+                        degraded_reason = "未找到打印队列作业"
+                        break
+                    if time.monotonic() >= discovery_deadline:
+                        degraded_reason = "30 秒内未找到新作业"
+                        break
+                    time.sleep(0.3)
 
-            job.set(
-                state="done",
-                method="sumatrapdf",
-                percent=100,
-                pages_done=pages_total,
-                phase="打印完成",
-                message=f"已发送 {pages_total} 页到 {printer_name}",
-            )
-            applog.get().info(
-                "打印 → %s · duplex=%s · 通道=%s · %s 页",
-                printer_name or "未选择", duplex_mode, job.method, job.pages_total,
-            )
-            if job.cmd:
-                applog.get().info("cmd: %s", str(job.cmd)[:800])
-            return
+                if spooler_job_id is None:
+                    reason = degraded_reason or "无法读取打印队列进度"
+                    job.set(
+                        state="done",
+                        method="sumatrapdf",
+                        percent=None,
+                        phase="已发送到打印机（无法读取进度）",
+                        message=(
+                            f"已发送打印任务到 {printer_name}；"
+                            f"{reason}，无法读取真实进度"
+                        ),
+                    )
+                    applog.get().info(
+                        "打印 → %s · duplex=%s · 通道=sumatrapdf · 降级为已发送",
+                        printer_name,
+                        duplex_mode,
+                    )
+                    if job.cmd:
+                        applog.get().info("cmd: %s", str(job.cmd)[:800])
+                    return
 
+                last_pages = 0
+                last_total = 0
+                tracking_deadline = time.monotonic() + 20.0 * 60.0
+                while True:
+                    if job.cancel_event.is_set():
+                        job._cancel_spooler_job()
+                        kill_process_tree(proc)
+                        raise PrintCancelled()
+
+                    try:
+                        info = spooler.get_job(printer_name, spooler_job_id)
+                    except Exception as exc:
+                        applog.get().warning("spooler tracking failed: %s", exc)
+                        info = None
+
+                    if info is None:
+                        return_code = proc.poll()
+                        if last_total > 0 and last_pages >= last_total:
+                            job.set(
+                                state="done",
+                                method="sumatrapdf",
+                                pages_done=last_total,
+                                pages_total=last_total,
+                                percent=100,
+                                phase="打印完成",
+                                message=f"已打印 {last_total} 页到 {printer_name}",
+                            )
+                            applog.get().info(
+                                "打印 → %s · duplex=%s · 通道=sumatrapdf · %s 页",
+                                printer_name,
+                                duplex_mode,
+                                last_total,
+                            )
+                            if job.cmd:
+                                applog.get().info("cmd: %s", str(job.cmd)[:800])
+                            return
+                        elif return_code in (0, None):
+                            job.set(
+                                state="done",
+                                method="sumatrapdf",
+                                percent=None,
+                                phase="打印完成",
+                                message=f"已发送到 {printer_name}；作业已离开队列（{last_pages} 页，未获取到总页数）",
+                            )
+                            applog.get().info(
+                                "打印 → %s · duplex=%s · 通道=sumatrapdf · 已发送",
+                                printer_name,
+                                duplex_mode,
+                            )
+                            if job.cmd:
+                                applog.get().info("cmd: %s", str(job.cmd)[:800])
+                            return
+                        else:
+                            percent = None
+                            if last_total > 0:
+                                percent = min(
+                                    100.0,
+                                    last_pages * 100.0 / max(last_total, 1),
+                                )
+                            job.set(
+                                state="failed",
+                                phase="打印失败",
+                                pages_done=last_pages,
+                                pages_total=last_total,
+                                percent=percent,
+                                message=f"已打印 {last_pages}/{last_total} 页后作业消失",
+                            )
+                            return
+
+                    last_pages = int(info.get("pages_printed", 0) or 0)
+                    last_total = int(info.get("total_pages", 0) or 0)
+                    if last_total > 0:
+                        percent = min(
+                            100.0,
+                            last_pages * 100.0 / max(last_total, 1),
+                        )
+                        progress_phase = (
+                            f"正在打印 {last_pages}/{last_total} 页"
+                        )
+                    else:
+                        percent = None
+                        progress_phase = "正在打印…"
+                    if job.is_paused():
+                        progress_phase = "已暂停"
+                    job.set(
+                        pages_done=last_pages,
+                        pages_total=last_total,
+                        percent=percent,
+                        phase=progress_phase,
+                    )
+
+                    if time.monotonic() >= tracking_deadline:
+                        kill_process_tree(proc)
+                        job.set(
+                            state="failed",
+                            phase="打印超时",
+                            message="打印超时，已停止等待",
+                            percent=percent,
+                        )
+                        return
+                    time.sleep(0.3)
+            finally:
+                job.set(process=None)
+                if proc.stderr is not None:
+                    try:
+                        proc.stderr.close()
+                    except Exception:
+                        pass
         job.wait_if_paused()
         job.raise_if_cancelled()
         result = printing.print_pdf(
@@ -412,7 +623,7 @@ def run_job(
             message = "已取消拼版"
             _remove_partial(out_path)
         else:
-            message = "已取消；已送进打印队列的页可能仍会打印"
+            message = "已在打印队列中撤单；已被打印机物理吐出的页无法收回"
         applog.get().info("打印任务已取消：%s", message)
         job.set(
             state="cancelled",

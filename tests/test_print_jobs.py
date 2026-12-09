@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 import threading
 
 import pytest
 
 from core import print_jobs
-from core.print_jobs import PrintCancelled, PrintJob, plan_chunks
+from core.print_jobs import PrintCancelled, PrintJob
 
 
 @pytest.fixture(autouse=True)
@@ -19,28 +20,6 @@ def clean_jobs():
     with print_jobs._JOBS_LOCK:
         print_jobs._JOBS.clear()
 
-
-def test_plan_chunks_empty_and_single():
-    assert plan_chunks(0) == []
-    assert plan_chunks(1) == [(1, 1)]
-
-
-def test_plan_chunks_200_contiguous_with_at_most_20_chunks():
-    chunks = plan_chunks(200)
-
-    assert len(chunks) <= print_jobs.MAX_PRINT_CHUNKS
-    assert chunks[0][0] == 1
-    assert chunks[-1][1] == 200
-    covered = [page for first, last in chunks for page in range(first, last + 1)]
-    assert covered == list(range(1, 201))
-
-
-def test_plan_chunks_duplex_except_last_are_even():
-    chunks = plan_chunks(101, "long")
-
-    assert chunks[-1][1] == 101
-    for first, last in chunks[:-1]:
-        assert (last - first + 1) % 2 == 0
 
 
 def test_print_job_snapshot_is_json_safe_and_progress_updates():
@@ -134,3 +113,118 @@ def test_wait_if_paused_cancel_has_priority():
 
     with pytest.raises(PrintCancelled):
         job.wait_if_paused()
+
+class _FakeProcess:
+    def __init__(self, returncode):
+        self.returncode = returncode
+        self.stderr = io.StringIO("")
+        self.pid = 4321
+
+    def poll(self):
+        return self.returncode
+
+
+class _FakeDocument:
+    page_count = 10
+
+    def close(self):
+        pass
+
+
+def _install_run_job_mocks(monkeypatch, list_jobs, get_job, returncode):
+    proc = _FakeProcess(returncode)
+
+    def fail_print(*args, **kwargs):
+        raise AssertionError("printing.print_pdf must not be called")
+
+    monkeypatch.setattr(print_jobs.subprocess, "Popen", lambda *args, **kwargs: proc)
+    monkeypatch.setattr(print_jobs.spooler, "_last_list_ok", True)
+    monkeypatch.setattr(print_jobs.spooler, "list_jobs", list_jobs)
+    monkeypatch.setattr(print_jobs.spooler, "get_job", get_job)
+    monkeypatch.setattr(print_jobs.spooler, "cancel_job", lambda *args: True)
+    monkeypatch.setattr(print_jobs.spooler, "pause_job", lambda *args: True)
+    monkeypatch.setattr(print_jobs.spooler, "resume_job", lambda *args: True)
+    monkeypatch.setattr(
+        print_jobs.impose_core,
+        "impose",
+        lambda *args, **kwargs: {
+            "source_pages": 10,
+            "paper_sheets": 5,
+            "sheets": 5,
+        },
+    )
+    monkeypatch.setattr(print_jobs.pymupdf, "open", lambda _: _FakeDocument())
+    monkeypatch.setattr(print_jobs.printing, "find_sumatra", lambda: "sumatra.exe")
+    monkeypatch.setattr(print_jobs.printing, "hidden_kwargs", lambda: {})
+    monkeypatch.setattr(print_jobs.printing, "print_pdf", fail_print)
+    monkeypatch.setattr(print_jobs.time, "sleep", lambda _: None)
+    return proc
+
+
+def _run_fake_job(job_id):
+    job = print_jobs.create_job(job_id)
+    print_jobs.run_job(job, [], {}, "fake.pdf", "Fake Printer", 1, "simplex")
+    return job
+
+
+def test_run_job_done_when_pages_reach_total_then_disappear(monkeypatch):
+    list_jobs = iter([[], [{"job_id": 7, "document": "fake"}]])
+    get_job = iter(
+        [
+            {"pages_printed": 0, "total_pages": 10},
+            {"pages_printed": 10, "total_pages": 10},
+            None,
+        ]
+    )
+    _install_run_job_mocks(
+        monkeypatch,
+        list_jobs=lambda _: next(list_jobs),
+        get_job=lambda *args: next(get_job),
+        returncode=0,
+    )
+
+    job = _run_fake_job("spooler-done-job")
+
+    assert job.state == "done"
+    assert job.pages_done == 10
+
+
+def test_run_job_failed_when_partial_pages_disappear_with_error(monkeypatch):
+    list_jobs = iter([[], [{"job_id": 8, "document": "fake"}]])
+    get_job = iter(
+        [
+            {"pages_printed": 3, "total_pages": 10},
+            None,
+        ]
+    )
+    _install_run_job_mocks(
+        monkeypatch,
+        list_jobs=lambda _: next(list_jobs),
+        get_job=lambda *args: next(get_job),
+        returncode=1,
+    )
+
+    job = _run_fake_job("spooler-failed-job")
+
+    assert job.state == "failed"
+    assert "3/10" in job.message
+
+
+def test_run_job_degrades_to_done_when_spooler_list_raises(monkeypatch):
+    def fail_list_jobs(_):
+        raise RuntimeError("spooler unavailable")
+
+    def unexpected_get_job(*args):
+        raise AssertionError("spooler.get_job must not be called")
+
+    _install_run_job_mocks(
+        monkeypatch,
+        list_jobs=fail_list_jobs,
+        get_job=unexpected_get_job,
+        returncode=0,
+    )
+
+    job = _run_fake_job("spooler-degraded-job")
+
+    assert job.state == "done"
+    assert job.percent is None

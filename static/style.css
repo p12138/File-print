@@ -2218,3 +2218,6 @@ body.has-modal {
   opacity: .5;
   cursor: default;
 }
+
+.print-progress-fill.indeterminate { animation: print-indeterminate 1.2s linear infinite; background-size: 40px 40px; background-image: linear-gradient(45deg, rgba(255,255,255,.25) 25%, transparent 25%, transparent 50%, rgba(255,255,255,.25) 50%, rgba(255,255,255,.25) 75%, transparent 75%); }
+@keyframes print-indeterminate { from { background-position: 0 0; } to { background-position: 40px 0; } }

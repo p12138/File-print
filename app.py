@@ -30,7 +30,7 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.json.ensure_ascii = False
 
 _JOB_RE = re.compile(r"^[0-9a-f]{32}$")
-VERSION = "v2.0.4"
+VERSION = "v2.0.5"
 _LOG_DETAIL_LIMIT = 800
 # 一次文件夹导入的硬上限：再多就该分批来，否则缩略图生成会把页面拖到看起来卡死。
 FOLDER_IMPORT_MAX = 2000
