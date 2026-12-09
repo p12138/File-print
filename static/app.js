@@ -407,13 +407,17 @@ async function runPreview(seq) {
     if (seq === state.previewSeq) els.previewLoading.hidden = true;
     if (state.previewAbort === controller) state.previewAbort = null;
   }
-}const IMAGE_NAME = /\.(jpe?g|jfif|jpe|png|bmp|dib|tiff?|webp|gif)$/i;
+}
+
+const IMAGE_NAME = /\.(jpe?g|jfif|jpe|png|bmp|dib|tiff?|webp|gif|psd)$/i;
 const PDF_NAME = /\.pdf$/i;
+const DOC_NAME = /\.(docx?|docm|wps|wpt|txt|xlsx|xlsm|xls|et|ett|pptx?|ppsx|dps|dpt)$/i;
+const VECTOR_NAME = /\.(eps|ai|cdr)$/i;
 
 function mediaFiles(files) {
   return Array.from(files || []).filter((file) => {
     const name = file.name || '';
-    return PDF_NAME.test(name) || IMAGE_NAME.test(name);
+    return PDF_NAME.test(name) || IMAGE_NAME.test(name) || DOC_NAME.test(name) || VECTOR_NAME.test(name);
   });
 }
 
@@ -615,7 +619,7 @@ function uploadFiles(files, sourceLabel = '') {
   const accepted = mediaFiles(all);
   const skipped = all.length - accepted.length;
   if (!accepted.length) {
-    toast('没有可上传的 PDF 或图片文件', 'error');
+    toast('没有可上传的文件', 'error');
     return;
   }
   if (skipped > 0) toast(`已忽略 ${skipped} 个不支持的文件`, 'info');

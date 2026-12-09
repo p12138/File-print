@@ -22,7 +22,7 @@ from werkzeug.exceptions import HTTPException
 from core import applog
 from core import impose as impose_core
 from core import printing, sorting, storage
-from core import images
+from core import converters, images
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 512 * 1024 * 1024
@@ -31,7 +31,7 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.json.ensure_ascii = False
 
 _JOB_RE = re.compile(r"^[0-9a-f]{32}$")
-VERSION = "v6"
+VERSION = "v2.0.0"
 _LOG_DETAIL_LIMIT = 800
 # 一次文件夹导入的硬上限：再多就该分批来，否则缩略图生成会把页面拖到看起来卡死。
 FOLDER_IMPORT_MAX = 2000
@@ -57,7 +57,7 @@ def _resolve_items(raw_items: Any) -> list[dict[str, Any]]:
     """
 
     if not isinstance(raw_items, list) or not raw_items:
-        raise ValueError("请先上传至少一份 PDF 或图片")
+        raise ValueError("请先上传至少一份文件")
     resolved: list[dict[str, Any]] = []
     for raw in raw_items:
         if not isinstance(raw, dict):
@@ -181,7 +181,10 @@ def api_upload():
             saved.append(meta)
             size_mb = float(meta.get("size", 0)) / 1024 / 1024
             size_text = f"{round(size_mb * 1024)} KB" if size_mb < 1 else f"{size_mb:.1f} MB"
-            logger.info("上传 %s (%s, %s, %s 页)", meta["name"], size_text, meta.get("kind", "pdf"), meta.get("pages", 0))
+            logger.info(
+                "上传 %s (%s, %s, %s 页, %s)", meta["name"], size_text,
+                meta.get("kind", "pdf"), meta.get("pages", 0), meta.get("engine", "原文件"),
+            )
         if not saved:
             return _error("没有可用的文件")
         # 排序规则含系统级中文拼音排序，前端无法完整复刻，这里直接把全局顺序
@@ -226,7 +229,7 @@ def api_import_folder():
     started = time.perf_counter()
     logger.info("导入文件夹 %s", root)
 
-    supported = {".pdf"} | set(images.IMAGE_SUFFIXES)
+    supported = converters.SUPPORTED_SUFFIXES
     candidates: list[Path] = []
     skipped = 0
     # 递归子文件夹；目录与文件都排序，保证扫描顺序稳定（最终仍按文件名重排）
@@ -267,7 +270,7 @@ def api_import_folder():
             f"{len(failed)} 个文件导入失败，例如「{first['name']}」：{first['message']}", 400
         )
     if not saved:
-        return _error("这个文件夹里没有可导入的 PDF 或图片", 400)
+        return _error("这个文件夹里没有可导入的文件", 400)
 
     ordered = sorting.sort_items(storage.all_items())
     return jsonify(

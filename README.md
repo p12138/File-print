@@ -4,8 +4,10 @@
 
 ## 功能
 
-- 多选或整文件夹拖入 PDF 与图片，自动过滤不支持的类型
-- 图片格式：JPG / PNG / BMP / TIFF（含多页）/ WebP / GIF，上传时自动转成 PDF 页（长边归一到 A4，保留原比例，EXIF 方向自动纠正）
+- 多选或整文件夹拖入，自动过滤不支持的类型；所有格式在上传时统一转成 PDF，后续拼版 / 预览 / 打印链路完全一致
+- 图片：JPG / PNG / BMP / TIFF（含多页）/ WebP / GIF，**PSD**（Pillow 合成可见画面），长边归一到 A4 并保留原比例、EXIF 方向自动纠正
+- 文档：Word / WPS（doc / docx / wps）、TXT、Excel / WPS（xls / xlsx / et）、PPT / WPS（ppt / pptx / dps）
+- 矢量：EPS / AI / CDR，优先调用本机已有的 Ghostscript / LibreOffice / Office / WPS 精确转换；没有时从文件内嵌预览图兜底
 - 每份文件独立设置页码范围与 90° 旋转
 - **灵活排序**：按文件名（中文拼音 / 数字大小，与资源管理器一致）、页数、加入时间升序或降序；也可切到「手动排序」直接拖动卡片调整顺序
 - **文件方向**：顺序（列表从上到下）或逆序（从最后一份往前排），预览、生成与打印三条链路同步生效
@@ -19,14 +21,30 @@
 - SumatraPDF → Ghostscript → Windows 默认程序三级打印通道
 - 打印通道干跑测试（只显示命令，不送印）
 
+## 格式转换说明（第二版）
+
+| 输入 | 转换方式 | 是否需要额外软件 |
+| --- | --- | --- |
+| PDF、JPG/PNG/BMP/TIFF/WebP/GIF、PSD | 内置解码，直接生成 PDF 页 | 否 |
+| TXT | 内置排版，自动识别 UTF-8 / GB18030 / BIG5 | 否 |
+| DOCX / XLSX / PPTX | 内置 OOXML 解析，保留文字、表格、图片与页面尺寸 | 否 |
+| WPS 的 WPS / ET / DPS 文档 | ZIP 容器内按同类 OOXML 解析；私有二进制走本机 WPS | 老格式需装 WPS |
+| DOC / XLS / PPT 老二进制 | XLS 用内置 xlrd；DOC / PPT 调本机 Office / WPS / LibreOffice | DOC / PPT 需装其一 |
+| EPS / AI | AI 若为 PDF 兼容则直接用；否则调 Ghostscript，失败时读内嵌预览图 | 精确转换需 Ghostscript |
+| CDR | 调 LibreOffice，失败时读内嵌预览图 | 精确转换需 LibreOffice |
+
+> 若某个矢量文件既没有可用转换程序、也没有内嵌预览图，程序会给出明确提示，不会静默生成空白页。
+
 ## 环境
 
 - Windows 10/11
 - Python 3.13（已在 3.13.12 上验证）
 - Flask 3.1.3
 - PyMuPDF 2.2
-- Pillow 13.0.0（图片解码）
+- Pillow 13.0.0（图片 / PSD 解码）
+- xlrd 2.0.2（老版 XLS / ET 解析）
 - pytest 9.2.0（仅测试需要）
+- 可选：WPS / Microsoft Office / LibreOffice / Ghostscript（用于老二进制格式与矢量格式的精确转换）
 
 ## 安装
 

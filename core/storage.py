@@ -13,7 +13,7 @@ from typing import Any
 import pymupdf
 from werkzeug.datastructures import FileStorage
 
-from . import images
+from . import converters, images
 
 if getattr(sys, "frozen", False):
     # PyInstaller 单文件模式：__file__ 指向临时解包目录，数据目录必须放到 exe 旁边。
@@ -53,10 +53,11 @@ def _make_thumbnail(doc: pymupdf.Document, target: Path) -> None:
 
 
 def save_upload(file_storage: FileStorage) -> dict[str, Any]:
-    """保存一份 PDF 或图片上传件，统一转成 PDF 后生成首页缩略图。
+    """保存一份上传件，统一转成 PDF 后生成首页缩略图。
 
-    图片（JPG/PNG/BMP/TIFF/WebP…）在上传时就会被压成 PDF 页面，后续拼版、
-    预览、打印全部走同一套流程；原始文件名保持不变，用来决定排序。
+    PDF / 图片 / Word/WPS / TXT / Excel/WPS / PPT/WPS / PSD / TIFF / EPS / AI / CDR
+    在上传时都会被转成 PDF 页面，后续拼版、预览、打印全部走同一套流程；
+    原始文件名保持不变，用来决定排序。
     """
 
     if file_storage is None:
@@ -64,11 +65,11 @@ def save_upload(file_storage: FileStorage) -> dict[str, Any]:
 
     display_name = _safe_display_name(file_storage.filename)
     suffix = Path(display_name).suffix.lower()
-    is_pdf = suffix == ".pdf"
-    is_image = images.is_image(display_name)
-    if not is_pdf and not is_image:
+    kind = converters.kind_of(display_name)
+    is_pdf = kind == "pdf"
+    if kind == "unknown":
         raise ValueError(
-            f"“{display_name}”不是支持的类型，仅支持 PDF 与 {images.SUPPORTED_LABEL} 图片"
+            f"“{display_name}”不是支持的类型，支持：{converters.SUPPORTED_LABEL}"
         )
 
     content_length = getattr(file_storage, "content_length", None)
@@ -89,6 +90,7 @@ def save_upload(file_storage: FileStorage) -> dict[str, Any]:
         if size > MAX_UPLOAD_BYTES:
             raise ValueError(f"“{display_name}”超过 512MB 限制")
 
+        engine = "原文件"
         if is_pdf:
             with raw_path.open("rb") as handle:
                 header = handle.read(1024)
@@ -96,11 +98,12 @@ def save_upload(file_storage: FileStorage) -> dict[str, Any]:
                 raise ValueError(f"“{display_name}”不是有效的 PDF 文件")
         else:
             try:
-                images.convert_image(raw_path, pdf_path)
-            except ValueError:
+                conversion = converters.convert_document(raw_path, pdf_path, display_name)
+                engine = str(conversion.get("engine", "内置转换"))
+            except (ValueError, converters.ConversionError):
                 raise
             except Exception as exc:  # noqa: BLE001
-                raise ValueError(f"“{display_name}”无法识别为图片：{exc}") from exc
+                raise ValueError(f"“{display_name}”转换失败：{exc}") from exc
 
         try:
             doc = pymupdf.open(str(pdf_path))
@@ -124,7 +127,9 @@ def save_upload(file_storage: FileStorage) -> dict[str, Any]:
             "width": width,
             "height": height,
             "size": int(size),
-            "kind": "pdf" if is_pdf else "image",
+            "kind": kind,
+            "engine": engine,
+            "raw_path": str(raw_path),
             "thumb": f"/api/thumb/{item_id}",
             "thumb_path": str(thumb_path),
             "created": time.time(),
@@ -162,9 +167,11 @@ def remove_item(item_id: str) -> bool:
         meta = ITEMS.pop(str(item_id), None)
     if not meta:
         return False
-    for key in ("path", "thumb_path"):
+    for key in ("path", "raw_path", "thumb_path"):
         try:
-            Path(str(meta.get(key, ""))).unlink(missing_ok=True)
+            raw = str(meta.get(key, "") or "")
+            if raw:
+                Path(raw).unlink(missing_ok=True)
         except OSError:
             pass
     return True
@@ -177,7 +184,7 @@ def clear_items() -> int:
         items = list(ITEMS.values())
         ITEMS.clear()
     for meta in items:
-        for key in ("path", "thumb_path"):
+        for key in ("path", "raw_path", "thumb_path"):
             try:
                 raw_path = str(meta.get(key, "") or "")
                 if raw_path:

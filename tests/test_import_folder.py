@@ -48,14 +48,15 @@ def test_import_folder_scans_subfolders_and_sorts(tmp_path):
     _make_pdf(root / "子目录" / "a1.pdf", pages=3)
     (root / "子目录").mkdir(exist_ok=True)
     Image.new("RGB", (600, 800), (220, 30, 30)).save(root / "b.png")
-    (root / "笔记.txt").write_text("不支持的类型", encoding="utf-8")
+    (root / "笔记.txt").write_text("支持的文本", encoding="utf-8")
+    (root / "跳过.xyz").write_text("不支持的类型", encoding="utf-8")
 
     response = _client().post("/api/import-folder", json={"path": str(root)})
     assert response.status_code == 200, response.get_json()
     data = response.get_json()
 
     names = [item["name"] for item in data["items"]]
-    assert names == ["a1.pdf", "a2.pdf", "a10.pdf", "b.png"], names
+    assert names == ["a1.pdf", "a2.pdf", "a10.pdf", "b.png", "笔记.txt"], names
     assert data["folder"] == "资料"
     assert data["skipped"] == 1
     assert data["failed_count"] == 0
@@ -64,9 +65,10 @@ def test_import_folder_scans_subfolders_and_sorts(tmp_path):
     kinds = {item["name"]: item["kind"] for item in data["items"]}
     assert kinds["a1.pdf"] == "pdf"
     assert kinds["b.png"] == "image"
+    assert kinds["笔记.txt"] == "document"
 
-    # 全局顺序要和返回的 order 一致，且列表里确实有 4 条
-    assert len(data["order"]) == 4
+    # 全局顺序要和返回的 order 一致，且列表里确实有 5 条
+    assert len(data["order"]) == 5
     assert [item["id"] for item in data["items"]][0] in data["order"]
 
     # 文件都真的落盘了
@@ -89,7 +91,7 @@ def test_import_folder_rejects_empty_path():
 def test_import_folder_reports_nothing_supported(tmp_path):
     root = tmp_path / "空目录"
     root.mkdir()
-    (root / "a.txt").write_text("x", encoding="utf-8")
+    (root / "a.xyz").write_text("x", encoding="utf-8")
     response = _client().post("/api/import-folder", json={"path": str(root)})
     assert response.status_code == 400
     assert "没有可导入" in response.get_json()["error"]

@@ -5,7 +5,9 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('templates', 'templates'), ('static', 'static'), ('vendor/SumatraPDF.exe', 'vendor')]
 binaries = []
-hiddenimports = []
+# xlrd 只在函数内部 import，PyInstaller 静态扫描看不到，必须显式声明，
+# 否则打包后的 exe 读 .xls / .et 会报「缺少 XLS 解析组件」。
+hiddenimports = ['xlrd']
 tmp_ret = collect_all('webview')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('pythonnet')

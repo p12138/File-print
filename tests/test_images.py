@@ -127,8 +127,8 @@ def test_save_upload_rejects_unknown_type(tmp_path, monkeypatch):
     storage.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     storage.THUMB_DIR.mkdir(parents=True, exist_ok=True)
 
-    source = tmp_path / "note.txt"
+    source = tmp_path / "note.xyz"
     source.write_text("hello", encoding="utf-8")
     with source.open("rb") as handle:
         with pytest.raises(ValueError):
-            storage.save_upload(FileStorage(stream=handle, filename="note.txt"))
+            storage.save_upload(FileStorage(stream=handle, filename="note.xyz"))

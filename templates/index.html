@@ -49,8 +49,8 @@
           </div>
         </div>
 
-        <div class="drop-zone" id="dropZone" role="button" tabindex="0" aria-label="拖入或选择 PDF、图片文件">
-          <input type="file" id="fileInput" accept="application/pdf,image/*,.pdf,.jpg,.jpeg,.jfif,.png,.bmp,.tif,.tiff,.webp,.gif" multiple hidden>
+        <div class="drop-zone" id="dropZone" role="button" tabindex="0" aria-label="拖入或选择 PDF、图片、Word/WPS、TXT、Excel/WPS、PPT/WPS、PSD、EPS、AI、CDR 文件">
+          <input type="file" id="fileInput" accept=".pdf,.jpg,.jpeg,.jfif,.jpe,.png,.bmp,.dib,.tif,.tiff,.webp,.gif,.psd,.doc,.docx,.docm,.wps,.wpt,.txt,.xls,.xlsx,.xlsm,.et,.ett,.ppt,.pptx,.ppsx,.dps,.dpt,.eps,.ai,.cdr" multiple hidden>
           <div class="drop-art" aria-hidden="true">
             <svg viewBox="0 0 96 82" fill="none">
               <rect x="18" y="10" width="52" height="62" rx="8" fill="#eef4ff" stroke="#b9cdf5" stroke-width="2"/>
@@ -60,8 +60,8 @@
             </svg>
           </div>
           <div class="drop-copy">
-            <strong>拖入 PDF 或图片，或点击选择</strong>
-            <span>支持 JPG / PNG / BMP / TIFF / WebP，可多选或整文件夹拖入</span>
+            <strong>拖入文件，或点击选择</strong>
+            <span>支持 PDF、图片、Word/WPS、TXT、Excel/WPS、PPT/WPS、PSD、TIFF、EPS、AI、CDR</span>
           </div>
           <div class="pick-row">
             <button type="button" class="pick-btn" id="pickFiles">选择文件</button>
@@ -117,7 +117,7 @@
             <span></span><span></span><span></span>
           </div>
           <h3>还没有文件</h3>
-          <p>上传 PDF 或图片后，可在这里设置页码与旋转；支持按文件名、页数、加入时间排序，或手动拖拽调整。</p>
+          <p>上传文件后，可在这里设置页码与旋转；支持按文件名、页数、加入时间排序，或手动拖拽调整。</p>
         </div>
 
         <div class="file-list" id="fileList" aria-live="polite"></div>
