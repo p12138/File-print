@@ -649,6 +649,7 @@ code {
 }
 
 .file-card {
+  user-select: none;
   display: grid;
   grid-template-columns: 20px 56px minmax(0, 1fr) auto;
   align-items: center;
@@ -820,6 +821,8 @@ code {
 }
 
 .file-pages {
+  user-select: text;
+
   width: 84px;
   height: 28px;
   padding: 0 8px;

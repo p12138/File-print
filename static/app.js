@@ -1273,6 +1273,8 @@ function bindFileList() {
       return;
     }
     if (els.pp.root && !els.pp.root.hidden) return;
+    if (event.target.closest('#fileList')) return;  // 列表内点击由卡片选择逻辑负责
+    if (event.target.closest('.selection-bar')) return;  // 全选/删除栏不清空
     if (!state.selected.size) return;
     state.selected.clear();
     applySelectionClasses();
