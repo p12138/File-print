@@ -54,6 +54,8 @@ const state = {
   uploading: false,
   filter: '',
   selected: new Set(),
+  selectionAnchor: -1,
+  fileView: (function () { try { return localStorage.getItem('fileView') || 'list'; } catch (e) { return 'list'; } })(),
   clearTimer: 0,
   sortBy: 'name',
   sortDesc: false,
@@ -90,6 +92,7 @@ const els = {
   selectAll: $('selectAll'),
   selectionCount: $('selectionCount'),
   deleteSelected: $('deleteSelected'),
+  viewButtons: $('viewButtons'),
   previewImg: $('previewImg'),
   previewLoading: $('previewLoading'),
   previewPlaceholder: $('previewPlaceholder'),
@@ -883,6 +886,7 @@ function renderFiles() {
     if (!ids.has(id)) state.selected.delete(id);
   }
   els.fileList.innerHTML = '';
+  els.fileList.dataset.view = state.fileView;
   els.emptyState.hidden = state.items.length > 0;
   els.fileCounter.textContent = `${state.items.length} 份文件`;
   for (const item of state.items) {
@@ -1107,6 +1111,17 @@ function createFileCard(item) {
 }
 
 function bindSortControls() {
+  els.fileList.dataset.view = state.fileView;
+  updateSegmented(els.viewButtons, 'view', state.fileView);
+  els.viewButtons.addEventListener('click', (event) => {
+    const button = event.target.closest('.seg-btn');
+    if (!button) return;
+    state.fileView = button.dataset.view || 'list';
+    try { localStorage.setItem('fileView', state.fileView); } catch (e) {}
+    updateSegmented(els.viewButtons, 'view', state.fileView);
+    els.fileList.dataset.view = state.fileView;
+  });
+
   els.sortBy.addEventListener('change', (event) => {
     changeSort(event.target.value || 'name');
   });
@@ -1178,12 +1193,30 @@ function bindFileList() {
     if (!box) return;
     const card = box.closest('.file-card');
     if (!card) return;
-    if (box.checked) {
-      state.selected.add(card.dataset.id);
+
+    const visibleCards = Array.from(els.fileList.querySelectorAll('.file-card'))
+      .filter((c) => !c.classList.contains('is-filtered-out'));
+    const currentIndex = visibleCards.indexOf(card);
+
+    if (event.shiftKey && state.selectionAnchor >= 0 && currentIndex >= 0) {
+      // Windows 风格：Shift 从上次点击处连选到当前
+      const wantChecked = box.checked;
+      const lo = Math.min(state.selectionAnchor, currentIndex);
+      const hi = Math.max(state.selectionAnchor, currentIndex);
+      for (let index = lo; index <= hi; index += 1) {
+        const target = visibleCards[index];
+        if (!target) continue;
+        const id = target.dataset.id;
+        if (wantChecked) state.selected.add(id);
+        else state.selected.delete(id);
+      }
     } else {
-      state.selected.delete(card.dataset.id);
+      if (box.checked) state.selected.add(card.dataset.id);
+      else state.selected.delete(card.dataset.id);
+      state.selectionAnchor = currentIndex;
     }
-    card.classList.toggle('is-selected', box.checked);
+
+    applySelectionClasses();
     syncSelectionUI();
   });
 

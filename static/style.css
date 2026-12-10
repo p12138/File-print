@@ -2481,3 +2481,85 @@ body.has-modal {
 .print-queue-remove:hover {
   background: rgba(0, 122, 255, 0.1);
 }
+
+
+/* 文件视图切换（列表 / 详细信息 / 缩略图） */
+.view-picker {
+  flex: none;
+}
+
+.view-picker .seg-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+.file-list[data-view="detail"] .file-card {
+  grid-template-columns: 20px 64px minmax(0, 1fr) auto;
+  padding: 14px 4px;
+}
+
+.file-list[data-view="detail"] .file-thumb {
+  width: 64px;
+  height: 64px;
+  border-radius: 8px;
+  border: 1px solid var(--separator);
+}
+
+.file-list[data-view="detail"] .file-name {
+  font-weight: 600;
+}
+
+.file-list[data-view="detail"] .file-meta {
+  white-space: normal;
+  line-height: 18px;
+}
+
+.file-list[data-view="grid"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+  align-content: start;
+}
+
+.file-list[data-view="grid"] .file-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  position: relative;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-control);
+  padding: 10px;
+}
+
+.file-list[data-view="grid"] .file-card:first-child {
+  border-top: 1px solid var(--separator);
+}
+
+.file-list[data-view="grid"] .file-thumb {
+  width: 100%;
+  height: 96px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--separator);
+}
+
+.file-list[data-view="grid"] .file-info {
+  width: 100%;
+}
+
+.file-list[data-view="grid"] .file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-list[data-view="grid"] .file-pages-row {
+  width: 100%;
+}
+
+.file-list[data-view="grid"] .card-more-wrap {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}

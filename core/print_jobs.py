@@ -699,7 +699,7 @@ def run_job(
                         progress_phase = f"排队中（前面还有 {queue_position - 1} 个作业）"
                     elif status & spooler.JOB_STATUS_PRINTING:
                         percent = None
-                        progress_phase = f"正在打印（共 {last_total} 页，驱动未回报页数）"
+                        progress_phase = f"正在打印（共 {last_total} 页）"
                     elif last_total > 0:
                         percent = None
                         size_text = f" · 已发送 {stable_size / 1048576:.1f} MB" if stable_size > 0 else ""
