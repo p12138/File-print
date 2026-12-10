@@ -68,6 +68,7 @@ let printElapsedTimer = 0;
 let printElapsedStart = 0;
 let printElapsedJob = '';
 let printJobId = '';
+const printQueue = [];
 let printAttentionData = null;
 let lastAttentionPage = 0;
 let reprintInFlight = false;
@@ -151,6 +152,9 @@ const els = {
   rangeWarning: $('rangeWarning'),
   buildBtn: $('buildBtn'),
   printBtn: $('printBtn'),
+  printQueue: $('printQueue'),
+  printQueueCount: $('printQueueCount'),
+  printQueueList: $('printQueueList'),
   buildDownload: $('buildDownload'),
   toastContainer: $('toastContainer'),
   logBtn: $('logBtn'),
@@ -291,11 +295,15 @@ function hasInvalidRanges() {
 
 function updateButtons() {
   const hasFiles = state.items.length > 0;
-  const blocked = !hasFiles || hasInvalidRanges() || Boolean(state.busy);
-  els.buildBtn.disabled = blocked;
-  els.printBtn.disabled = blocked;
-  els.testPrintBtn.disabled = blocked;
-  if (els.openPreview) els.openPreview.disabled = blocked;
+  const invalid = !hasFiles || hasInvalidRanges();
+  const printing = state.busy === 'print';
+  els.buildBtn.disabled = invalid || Boolean(state.busy);
+  els.testPrintBtn.disabled = invalid || Boolean(state.busy);
+  if (els.openPreview) els.openPreview.disabled = invalid || Boolean(state.busy);
+  // 打印进行中仍可点（变成「加入队列」），其它忙碌状态一律禁用
+  els.printBtn.disabled = invalid || (Boolean(state.busy) && !printing);
+  const label = els.printBtn.querySelector('.btn-label');
+  if (label) label.textContent = printing ? '加入队列' : '打印';
 }
 
 function setBusy(kind, busy) {
@@ -1749,14 +1757,17 @@ function finishPrintJob(data) {
     document.dispatchEvent(
       new CustomEvent('pdfprint:done', { detail: { kind: 'print', ok: true } }),
     );
+    drainPrintQueue();
     return;
   }
 
   if (data.state === 'failed') {
     showPrintResult(data, false);
     toast(data.message || '打印失败', 'error');
+    clearPrintQueue(true);
   } else {
     toast('已取消打印', 'info');
+    clearPrintQueue(true);
   }
   document.dispatchEvent(
     new CustomEvent('pdfprint:done', { detail: { kind: 'print', ok: false } }),
@@ -1855,7 +1866,7 @@ async function resumePrint() {
   }
 }
 
-async function printPdf(dryRun) {
+async function printPdf(dryRun, queuedBody) {
   if (dryRun) {
     if (state.busy) return;
     if (!state.items.length || hasInvalidRanges()) {
@@ -1900,23 +1911,40 @@ async function printPdf(dryRun) {
     return;
   }
 
-  if (state.busy) return;
-  if (!state.items.length || hasInvalidRanges()) {
-    toast('请先添加 PDF 并检查页码范围', 'error');
-    return;
+  if (!queuedBody) {
+    if (!state.items.length || hasInvalidRanges()) {
+      toast('请先添加 PDF 并检查页码范围', 'error');
+      return;
+    }
+    const body = collectPrintBody();
+    if (state.busy === 'print') {
+      printQueue.push(body);
+      renderPrintQueue();
+      toast(`已加入打印队列（第 ${printQueue.length} 个）`, 'info');
+      return;
+    }
+    if (state.busy) return;
+    return submitPrintBody(body);
   }
+  return submitPrintBody(queuedBody);
+}
+
+function collectPrintBody() {
+  return {
+    items: itemsPayload(),
+    opts: buildOpts(),
+    printer: els.printer.value,
+    copies: clampInt(els.copies.value, 1, 1, 99),
+    duplex: els.duplex.value,
+    quality: els.printQuality.value,
+    fit: els.printFit.checked,
+    color: els.printColor.value === 'color',
+  };
+}
+
+async function submitPrintBody(body) {
   setBusy('print', true);
   try {
-    const body = {
-      items: itemsPayload(),
-      opts: buildOpts(),
-      printer: els.printer.value,
-      copies: clampInt(els.copies.value, 1, 1, 99),
-      duplex: els.duplex.value,
-      quality: els.printQuality.value,
-      fit: els.printFit.checked,
-      color: els.printColor.value === 'color',
-    };
     const data = await api('/api/print', { method: 'POST', body: JSON.stringify(body) });
     if (!data.async || !data.job_id) {
       showPrintResult(data, false);
@@ -1938,7 +1966,57 @@ async function printPdf(dryRun) {
   } catch (error) {
     abortPrintPolling(error.message);
   }
-}/* ---------- 打印预览 ---------- */
+}
+
+function printTaskLabel(body) {
+  const names = (body.items || []).map((it) => {
+    const item = state.items.find((entry) => entry.id === it.id);
+    return item ? item.name : '已移除的文件';
+  });
+  const head = names.slice(0, 2).join('、');
+  const more = names.length > 2 ? ` 等 ${names.length} 个文件` : '';
+  const copies = Number(body.copies) > 1 ? ` × ${body.copies} 份` : '';
+  return `${head}${more}${copies}`;
+}
+
+function renderPrintQueue() {
+  if (!els.printQueue) return;
+  els.printQueue.hidden = printQueue.length === 0;
+  if (els.printQueueCount) els.printQueueCount.textContent = String(printQueue.length);
+  if (!els.printQueueList) return;
+  els.printQueueList.innerHTML = '';
+  printQueue.forEach((body, index) => {
+    const row = document.createElement('li');
+    const text = document.createElement('span');
+    text.textContent = printTaskLabel(body);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'print-queue-remove';
+    remove.textContent = '移除';
+    remove.addEventListener('click', () => {
+      printQueue.splice(index, 1);
+      renderPrintQueue();
+    });
+    row.append(text, remove);
+    els.printQueueList.appendChild(row);
+  });
+}
+
+function drainPrintQueue() {
+  if (!printQueue.length || state.busy) return;
+  const next = printQueue.shift();
+  renderPrintQueue();
+  window.setTimeout(() => printPdf(false, next), 400);
+}
+
+function clearPrintQueue(notify) {
+  if (!printQueue.length) return;
+  printQueue.length = 0;
+  renderPrintQueue();
+  if (notify) toast('已清空待打印队列', 'info');
+}
+
+/* ---------- 打印预览 ---------- */
 
 function ppFormatSize() {
   const size = Array.isArray(state.pp.size) ? state.pp.size : [];
