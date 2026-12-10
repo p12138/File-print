@@ -1,0 +1,6 @@
+*** Begin Patch
+*** Update File: tests/test_booklet_duplex_timeout.py
+@@
+     assert any("后台处理中" in p and "54 页" in p for p in phases), phases
+-    assert any("7.3 MB" in p for p in phases), phases
+*** End Patch

@@ -697,10 +697,7 @@ def run_job(
                         progress_phase = f"排队中（前面还有 {queue_position - 1} 个作业）"
                     elif last_total > 0:
                         percent = None
-                        size_text = ""
-                        if 0 < observed_size <= 2 * 1024 ** 3:
-                            size_text = f" · {observed_size / 1048576:.1f} MB"
-                        progress_phase = f"后台处理中（共 {last_total} 页{size_text}）"
+                        progress_phase = f"后台处理中（共 {last_total} 页）"
                     else:
                         percent = None
                         progress_phase = "正在打印…"
@@ -708,7 +705,7 @@ def run_job(
                         progress_phase = "\u5df2\u6682\u505c"
                     else:
                         waiting_for = time.monotonic() - last_progress_time
-                        if waiting_for >= _WAITING_NOTICE_AFTER:
+                        if last_pages > 0 and waiting_for >= _WAITING_NOTICE_AFTER:
                             waiting_minutes = max(3, int(waiting_for // 60.0))
                             progress_phase = (
                                 f"{progress_phase} \u00b7 \u5df2 {waiting_minutes} "

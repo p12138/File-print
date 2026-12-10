@@ -293,7 +293,6 @@ def test_run_job_phase_reports_backend_spooling(monkeypatch) -> None:
     print_jobs.run_job(job, [], {}, "fake.pdf", "FX DocuCentre S2011", 1, "short")
 
     assert any("后台处理中" in p and "54 页" in p for p in phases), phases
-    assert any("7.3 MB" in p for p in phases), phases
 
 
 def test_run_job_phase_reports_queue_position(monkeypatch) -> None:
@@ -375,3 +374,57 @@ def test_run_job_pages_beat_queue_position(monkeypatch) -> None:
 
     assert any("正在打印 5/18 页" in p for p in phases), phases
     assert not any("排队中" in p for p in phases), phases
+
+
+def test_run_job_backend_phase_does_not_complain_no_change(monkeypatch) -> None:
+    """驱动光栅化阶段页数本就不会动，不要提示“无变化”制造焦虑。"""
+    clock = {"t": 0.0}
+    monkeypatch.setattr(print_jobs.time, "monotonic", lambda: clock["t"])
+    phases: list[str] = []
+    job = print_jobs.create_job("backend-no-change-job")
+
+    def get_job(*args):
+        clock["t"] += 30.0
+        phases.append(job.phase)
+        if len(phases) > 12:
+            return None
+        return {
+            "pages_printed": 0,
+            "total_pages": 312,
+            "size_bytes": 209715,
+            "position": 1,
+            "status": 0,
+        }
+
+    _install_mocks(monkeypatch, get_job)
+    print_jobs.run_job(job, [], {}, "fake.pdf", "FX DocuCentre S2011", 1, "short")
+
+    assert any("后台处理中" in p and "312 页" in p for p in phases), phases
+    assert not any("无变化" in p for p in phases), phases
+
+
+def test_run_job_backend_phase_does_not_complain_no_change(monkeypatch) -> None:
+    """驱动光栅化阶段页数本就不会动，不要提示“无变化”制造焦虑。"""
+    clock = {"t": 0.0}
+    monkeypatch.setattr(print_jobs.time, "monotonic", lambda: clock["t"])
+    phases: list[str] = []
+    job = print_jobs.create_job("backend-no-change-job")
+
+    def get_job(*args):
+        clock["t"] += 30.0
+        phases.append(job.phase)
+        if len(phases) > 12:
+            return None
+        return {
+            "pages_printed": 0,
+            "total_pages": 312,
+            "size_bytes": 209715,
+            "position": 1,
+            "status": 0,
+        }
+
+    _install_mocks(monkeypatch, get_job)
+    print_jobs.run_job(job, [], {}, "fake.pdf", "FX DocuCentre S2011", 1, "short")
+
+    assert any("后台处理中" in p and "312 页" in p for p in phases), phases
+    assert not any("无变化" in p for p in phases), phases
