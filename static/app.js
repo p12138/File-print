@@ -1242,6 +1242,42 @@ function bindFileList() {
   });
 
   els.fileList.addEventListener('click', (event) => {
+    // 点在控件（复选框/页码输入/按钮/菜单）上时，不按卡片处理选择
+    if (event.target.closest('.chk, .file-pages, .card-more-wrap, [data-action], button, input, select, a')) return;
+    const card = event.target.closest('.file-card');
+    if (!card) return;
+    const visibleCards = Array.from(els.fileList.querySelectorAll('.file-card'))
+      .filter((c) => !c.classList.contains('is-filtered-out'));
+    const currentIndex = visibleCards.indexOf(card);
+    if (currentIndex < 0) return;
+    const id = card.dataset.id;
+
+    if (event.shiftKey && state.selectionAnchor >= 0) {
+      // Shift：连选上次点击处到当前
+      event.preventDefault();
+      const lo = Math.min(state.selectionAnchor, currentIndex);
+      const hi = Math.max(state.selectionAnchor, currentIndex);
+      for (let index = lo; index <= hi; index += 1) {
+        const target = visibleCards[index];
+        if (target) state.selected.add(target.dataset.id);
+      }
+    } else if (event.ctrlKey || event.metaKey) {
+      // Ctrl：切换当前文件
+      if (state.selected.has(id)) state.selected.delete(id);
+      else state.selected.add(id);
+      state.selectionAnchor = currentIndex;
+    } else {
+      // 普通点击：只选当前这一个
+      state.selected.clear();
+      state.selected.add(id);
+      state.selectionAnchor = currentIndex;
+    }
+
+    applySelectionClasses();
+    syncSelectionUI();
+  });
+
+  els.fileList.addEventListener('click', (event) => {
     const more = event.target.closest('.card-more');
     if (!more) return;
     event.stopPropagation();
