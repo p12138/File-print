@@ -72,6 +72,35 @@ class JOB_INFO_1W(ctypes.Structure):
     ]
 
 
+class JOB_INFO_2W(ctypes.Structure):
+    _fields_ = [
+        ("JobId", wintypes.DWORD),
+        ("pPrinterName", wintypes.LPWSTR),
+        ("pMachineName", wintypes.LPWSTR),
+        ("pUserName", wintypes.LPWSTR),
+        ("pDocument", wintypes.LPWSTR),
+        ("pNotifyName", wintypes.LPWSTR),
+        ("pDatatype", wintypes.LPWSTR),
+        ("pPrintProcessor", wintypes.LPWSTR),
+        ("pParameters", wintypes.LPWSTR),
+        ("pDriverName", wintypes.LPWSTR),
+        ("pDevMode", ctypes.c_void_p),
+        ("pStatus", wintypes.LPWSTR),
+        ("pSecurityDescriptor", ctypes.c_void_p),
+        ("Status", wintypes.DWORD),
+        ("Priority", wintypes.DWORD),
+        ("DefaultPriority", wintypes.DWORD),
+        ("StartTime", wintypes.DWORD),
+        ("UntilTime", wintypes.DWORD),
+        ("TotalPages", wintypes.DWORD),
+        ("Size", wintypes.DWORD),
+        ("Submitted", SYSTEMTIME),
+        ("Time", wintypes.DWORD),
+        ("PagesPrinted", wintypes.DWORD),
+        ("Position", wintypes.DWORD),
+    ]
+
+
 _winspool: Any | None = None
 _last_access: int | None = None
 _last_list_ok: bool | None = None
@@ -261,6 +290,56 @@ def _get_job_info(
     return _job_from_info(info)
 
 
+def _get_job_info2(
+    api: Any, handle: wintypes.HANDLE, job_id: int
+) -> dict[str, Any] | None:
+    """Read JOB_INFO_2W so callers also get the spool size and queue position."""
+
+    needed = wintypes.DWORD(0)
+    ok = api.GetJobW(
+        handle,
+        job_id,
+        2,
+        None,
+        0,
+        ctypes.byref(needed),
+    )
+    if not ok:
+        error = _last_error()
+        if error in _JOB_NOT_FOUND_ERRORS:
+            return None
+        if error != ERROR_INSUFFICIENT_BUFFER:
+            raise OSError(error, "GetJobW level 2 failed while sizing buffer")
+
+    buffer_size = max(int(needed.value), ctypes.sizeof(JOB_INFO_2W))
+    buffer = (ctypes.c_ubyte * buffer_size)()
+    needed.value = buffer_size
+    ok = api.GetJobW(
+        handle,
+        job_id,
+        2,
+        ctypes.cast(buffer, wintypes.LPBYTE),
+        buffer_size,
+        ctypes.byref(needed),
+    )
+    if not ok:
+        error = _last_error()
+        if error in _JOB_NOT_FOUND_ERRORS:
+            return None
+        raise OSError(error, "GetJobW level 2 failed while reading job")
+
+    info = ctypes.cast(buffer, ctypes.POINTER(JOB_INFO_2W)).contents
+    return {
+        "job_id": int(info.JobId),
+        "document": str(info.pDocument or ""),
+        "status": int(info.Status),
+        "total_pages": int(info.TotalPages),
+        "pages_printed": int(info.PagesPrinted),
+        "size_bytes": int(info.Size),
+        "position": int(info.Position),
+    }
+
+
 def list_jobs(printer_name: str) -> list[dict[str, Any]]:
     """Return spooler jobs for a printer, never raising to callers."""
 
@@ -288,7 +367,19 @@ def get_job(printer_name: str, job_id: int) -> dict[str, Any] | None:
     try:
         api, handle = _open_printer(printer_name)
         try:
-            return _get_job_info(api, handle, int(job_id))
+            try:
+                info = _get_job_info2(api, handle, int(job_id))
+            except Exception as exc:  # noqa: BLE001
+                applog.get().warning(
+                    "spooler.get_job level 2 failed for %r job %s: %s",
+                    printer_name,
+                    job_id,
+                    exc,
+                )
+                info = None
+            if info is None:
+                info = _get_job_info(api, handle, int(job_id))
+            return info
         finally:
             _close_printer(api, handle)
         _last_list_ok = True

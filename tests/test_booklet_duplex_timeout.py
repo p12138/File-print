@@ -267,3 +267,105 @@ def test_run_job_default_config_never_stops(monkeypatch) -> None:
     assert "\u5df2\u505c\u6b62\u7b49\u5f85" not in job.message
     assert "\u505c\u6ede" not in job.phase
     assert killed == []
+
+
+def test_run_job_phase_reports_backend_spooling(monkeypatch) -> None:
+    clock = {"t": 0.0}
+    monkeypatch.setattr(print_jobs.time, "monotonic", lambda: clock["t"])
+    phases: list[str] = []
+    job = print_jobs.create_job("backend-phase-job")
+
+    def get_job(*args):
+        clock["t"] += 30.0
+        phases.append(job.phase)
+        if len(phases) > 3:
+            return None
+        return {
+            "pages_printed": 0,
+            "total_pages": 54,
+            "size_bytes": 7644119,
+            "position": 1,
+            "status": 0,
+        }
+
+    _install_mocks(monkeypatch, get_job)
+    print_jobs.run_job(job, [], {}, "fake.pdf", "FX DocuCentre S2011", 1, "short")
+
+    assert any("后台处理中" in p and "54 页" in p for p in phases), phases
+    assert any("7.3 MB" in p for p in phases), phases
+
+
+def test_run_job_phase_reports_queue_position(monkeypatch) -> None:
+    clock = {"t": 0.0}
+    monkeypatch.setattr(print_jobs.time, "monotonic", lambda: clock["t"])
+    phases: list[str] = []
+    job = print_jobs.create_job("queue-position-job")
+
+    def get_job(*args):
+        clock["t"] += 30.0
+        phases.append(job.phase)
+        if len(phases) > 3:
+            return None
+        return {
+            "pages_printed": 0,
+            "total_pages": 54,
+            "size_bytes": 0,
+            "position": 2,
+            "status": 0,
+        }
+
+    _install_mocks(monkeypatch, get_job)
+    print_jobs.run_job(job, [], {}, "fake.pdf", "Fake Printer", 1, "simplex")
+
+    assert any("排队中" in p and "1 个作业" in p for p in phases), phases
+
+
+def test_run_job_phase_reports_backend_spooling(monkeypatch) -> None:
+    clock = {"t": 0.0}
+    monkeypatch.setattr(print_jobs.time, "monotonic", lambda: clock["t"])
+    phases: list[str] = []
+    job = print_jobs.create_job("backend-phase-job")
+
+    def get_job(*args):
+        clock["t"] += 30.0
+        phases.append(job.phase)
+        if len(phases) > 3:
+            return None
+        return {
+            "pages_printed": 0,
+            "total_pages": 54,
+            "size_bytes": 7644119,
+            "position": 1,
+            "status": 0,
+        }
+
+    _install_mocks(monkeypatch, get_job)
+    print_jobs.run_job(job, [], {}, "fake.pdf", "FX DocuCentre S2011", 1, "short")
+
+    assert any("后台处理中" in p and "54 页" in p for p in phases), phases
+    assert any("7.3 MB" in p for p in phases), phases
+
+
+def test_run_job_phase_reports_queue_position(monkeypatch) -> None:
+    clock = {"t": 0.0}
+    monkeypatch.setattr(print_jobs.time, "monotonic", lambda: clock["t"])
+    phases: list[str] = []
+    job = print_jobs.create_job("queue-position-job")
+
+    def get_job(*args):
+        clock["t"] += 30.0
+        phases.append(job.phase)
+        if len(phases) > 3:
+            return None
+        return {
+            "pages_printed": 0,
+            "total_pages": 54,
+            "size_bytes": 0,
+            "position": 2,
+            "status": 0,
+        }
+
+    _install_mocks(monkeypatch, get_job)
+    print_jobs.run_job(job, [], {}, "fake.pdf", "Fake Printer", 1, "simplex")
+
+    assert any("排队中" in p and "1 个作业" in p for p in phases), phases

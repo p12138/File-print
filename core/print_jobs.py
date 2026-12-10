@@ -661,6 +661,8 @@ def run_job(
 
                     observed_pages = int(info.get("pages_printed", 0) or 0)
                     observed_total = int(info.get("total_pages", 0) or 0)
+                    observed_size = int(info.get("size_bytes", 0) or 0)
+                    observed_position = int(info.get("position", 0) or 0)
                     last_pages = max(last_pages, observed_pages)
                     if observed_total > 0:
                         stable_total = max(stable_total, observed_total)
@@ -673,22 +675,24 @@ def run_job(
                     if job.is_paused():
                         last_progress_time = time.monotonic()
 
-                    if last_total > 0:
+                    if observed_position > 1:
+                        percent = None
+                        progress_phase = f"排队中（前面还有 {observed_position - 1} 个作业）"
+                    elif last_total > 0:
                         percent = min(
                             100.0,
                             last_pages * 100.0 / max(last_total, 1),
                         )
                         if last_pages <= 0:
-                            progress_phase = (
-                                f"\u540e\u53f0\u5904\u7406\u4e2d\uff08\u5171 {last_total} \u9875\uff09"
-                            )
+                            size_text = ""
+                            if observed_size > 0:
+                                size_text = f" · {observed_size / 1048576:.1f} MB"
+                            progress_phase = f"后台处理中（共 {last_total} 页{size_text}）"
                         else:
-                            progress_phase = (
-                                f"\u6b63\u5728\u6253\u5370 {last_pages}/{last_total} \u9875"
-                            )
+                            progress_phase = f"正在打印 {last_pages}/{last_total} 页"
                     else:
                         percent = None
-                        progress_phase = "\u6b63\u5728\u6253\u5370\u2026"
+                        progress_phase = "正在打印…"
                     if job.is_paused():
                         progress_phase = "\u5df2\u6682\u505c"
                     else:

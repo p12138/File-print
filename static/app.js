@@ -64,6 +64,9 @@ const state = {
 };
 
 let printPollTimer = 0;
+let printElapsedTimer = 0;
+let printElapsedStart = 0;
+let printElapsedJob = '';
 let printJobId = '';
 let printAttentionData = null;
 let lastAttentionPage = 0;
@@ -1569,11 +1572,26 @@ async function loadPrinters() {
   }
 }
 
+function stopPrintElapsed() {
+  if (printElapsedTimer) {
+    window.clearInterval(printElapsedTimer);
+    printElapsedTimer = 0;
+  }
+}
+
+function formatElapsed(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
 function stopPrintPolling() {
   if (printPollTimer) {
     window.clearTimeout(printPollTimer);
     printPollTimer = 0;
   }
+  stopPrintElapsed();
 }
 
 function setPrintCancelButton(cancelling = false) {
@@ -1696,9 +1714,24 @@ function renderPrintProgress(data) {
   const hasPercent = data.percent !== null && data.percent !== undefined && Number.isFinite(Number(data.percent));
   const percent = Number(data.percent);
   const width = hasPercent ? Math.max(0, Math.min(100, percent)) : 0;
-  els.printProgressCount.textContent = total > 0 && hasPercent ? `${Math.round(width)}%` : '';
   els.printProgressFill.style.width = hasPercent ? `${width}%` : '100%';
   els.printProgressFill.classList.toggle('indeterminate', !hasPercent);
+  if (hasPercent) {
+    stopPrintElapsed();
+    printElapsedJob = '';
+    els.printProgressCount.textContent = total > 0 ? `${Math.round(width)}%` : '';
+  } else {
+    const jobKey = String(data.job_id || '');
+    if (!printElapsedTimer || printElapsedJob !== jobKey) {
+      stopPrintElapsed();
+      printElapsedJob = jobKey;
+      printElapsedStart = Date.now();
+      printElapsedTimer = window.setInterval(() => {
+        els.printProgressCount.textContent = `已用时 ${formatElapsed(Date.now() - printElapsedStart)}`;
+      }, 1000);
+    }
+    els.printProgressCount.textContent = `已用时 ${formatElapsed(Date.now() - printElapsedStart)}`;
+  }
   setPrintPauseButtons(data);
 }
 
