@@ -31,6 +31,7 @@ const state = {
   bookletBackup: null,
   opts: {
     booklet: false,
+    bookletBinding: "left",
     nup: 4,
     paper: 'A4',
     orientation: 'auto',
@@ -114,6 +115,8 @@ const els = {
   breakFiles: $('breakFiles'),
   booklet: $('booklet'),
   bookletHint: $('bookletHint'),
+  bookletBinding: $("bookletBinding"),
+  bookletBindingButtons: $("bookletBindingButtons"),
   refreshPrinters: $('refreshPrinters'),
   printer: $('printer'),
   copies: $('copies'),
@@ -1302,6 +1305,7 @@ function buildOpts() {
   state.opts.break_between_files = els.breakFiles.checked;
   return {
     booklet: !!state.opts.booklet,
+    booklet_binding: state.opts.bookletBinding,
     nup: state.opts.nup,
     paper: state.opts.paper,
     orientation: state.opts.orientation,
@@ -1401,6 +1405,10 @@ function updateSegmented(container, key, value) {
   });
   els.booklet.addEventListener('change', () => {
     state.opts.booklet = els.booklet.checked;
+    if (!state.opts.booklet) {
+      state.opts.bookletBinding = "left";
+      updateSegmented(els.bookletBindingButtons, "binding", "left");
+    }
     const locked = state.opts.booklet;
     if (locked) {
       state.bookletBackup = {
@@ -1414,7 +1422,7 @@ function updateSegmented(container, key, value) {
       state.opts.paper = 'A3';
       state.opts.orientation = 'landscape';
       state.opts.break_between_files = true;
-      els.duplex.value = 'long';
+      els.duplex.value = "short";
     } else {
       const backup = state.bookletBackup || {
         nup: 4,
@@ -1435,7 +1443,15 @@ function updateSegmented(container, key, value) {
     }
     updateNupUI();
     els.bookletHint.hidden = !locked;
+    els.bookletBinding.hidden = !locked;
     updateEstimateFromItems();
+    schedulePreview();
+  });
+  els.bookletBindingButtons.addEventListener("click", (event) => {
+    const button = event.target.closest(".seg-btn");
+    if (!button) return;
+    state.opts.bookletBinding = button.dataset.binding === "right" ? "right" : "left";
+    updateSegmented(els.bookletBindingButtons, "binding", state.opts.bookletBinding);
     schedulePreview();
   });
 }
@@ -2259,6 +2275,9 @@ function init() {
   state.opts.scale = document.querySelector('#scaleButtons .seg-btn.is-active')?.dataset.scale || 'fit';
   state.opts.break_between_files = els.breakFiles.checked;
   state.opts.booklet = els.booklet.checked;
+  state.opts.bookletBinding = document.querySelector("#bookletBindingButtons .seg-btn.is-active")?.dataset.binding || "left";
+  updateSegmented(els.bookletBindingButtons, "binding", state.opts.bookletBinding);
+  els.bookletBinding.hidden = !state.opts.booklet;
   updateNupUI();
   updateSegmented(els.orderButtons, 'order', state.opts.order);
   updateSegmented(els.scaleButtons, 'scale', state.opts.scale);

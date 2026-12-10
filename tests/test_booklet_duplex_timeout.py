@@ -225,7 +225,7 @@ def test_run_job_absolute_deadline_still_applies(monkeypatch) -> None:
     clock = {"t": 0.0}
     monkeypatch.setattr(print_jobs.time, "monotonic", lambda: clock["t"])
     monkeypatch.setattr(print_jobs, "_STALL_TIMEOUT", 3600.0)
-    monkeypatch.setattr(print_jobs, "_ABSOLUTE_TIMEOUT", 0.0)
+    monkeypatch.setattr(print_jobs, "_ABSOLUTE_TIMEOUT", 120.0)
 
     def stalled_job(*args):
         clock["t"] += 60.0
@@ -237,4 +237,33 @@ def test_run_job_absolute_deadline_still_applies(monkeypatch) -> None:
     print_jobs.run_job(job, [], {}, "fake.pdf", "Fake Printer", 1, "simplex")
 
     assert job.state == "failed"
-    assert "2 \u5c0f\u65f6" in job.message
+    assert "\u7edd\u5bf9\u4e0a\u9650" in job.message
+
+
+def test_run_job_default_config_never_stops(monkeypatch) -> None:
+    clock = {"t": 0.0}
+    monkeypatch.setattr(print_jobs.time, "monotonic", lambda: clock["t"])
+    killed = []
+    monkeypatch.setattr(
+        print_jobs, "kill_process_tree", lambda proc: killed.append(proc)
+    )
+    counter = {"value": 0}
+
+    def stalled_job(*args):
+        clock["t"] += 60.0
+        counter["value"] += 1
+        if counter["value"] > 40:
+            return None
+        return {"pages_printed": 2, "total_pages": 10, "status": 0}
+
+    _install_mocks(monkeypatch, stalled_job)
+    job = print_jobs.create_job("default-never-stops-job")
+
+    print_jobs.run_job(job, [], {}, "fake.pdf", "Fake Printer", 1, "simplex")
+
+    assert counter["value"] >= 41
+    assert clock["t"] >= 40.0 * 60.0
+    assert job.state != "failed"
+    assert "\u5df2\u505c\u6b62\u7b49\u5f85" not in job.message
+    assert "\u505c\u6ede" not in job.phase
+    assert killed == []

@@ -202,7 +202,14 @@
               <span><b>A3 双面成册</b><small>骑马钉：正反面各 2 页，对折装订</small></span>
               <span class="switch"><input type="checkbox" id="booklet"><i></i></span>
             </label>
-            <p class="setting-note booklet-hint" id="bookletHint" hidden>小册子会自动按『双面 / 短边翻转』发送；若走系统对话框，请在打印机属性选『双面』并确认是短边翻转</p>
+            <p class="setting-note booklet-hint" id="bookletHint" hidden>小册子会自动按『双面 / 短边翻转』发送；若走系统对话框，请在打印机属性选『双面』并确认是短边翻转；右装订时书脊在右侧（适合从右往左翻的文档）</p>
+            <div class="field" id="bookletBinding" hidden>
+              <span>装订方向</span>
+              <div class="segmented compact" id="bookletBindingButtons" role="group" aria-label="装订方向">
+                <button type="button" class="seg-btn is-active" data-binding="left">左装订</button>
+                <button type="button" class="seg-btn" data-binding="right">右装订</button>
+              </div>
+            </div>
           </section>
 
           <section class="setting-group">

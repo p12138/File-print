@@ -20,8 +20,9 @@ from . import spooler
 
 _TERMINAL_STATES = {"done", "failed", "cancelled"}
 _ATTENTION_DEBOUNCE = 3
-_STALL_TIMEOUT = 5.0 * 60.0
-_ABSOLUTE_TIMEOUT = 2.0 * 60.0 * 60.0
+_STALL_TIMEOUT = 0.0
+_ABSOLUTE_TIMEOUT = 0.0
+_WAITING_NOTICE_AFTER = 3.0 * 60.0
 _ATTENTION_BITS = (
     (spooler.JOB_STATUS_ERROR, "\u5361\u7eb8"),
     (spooler.JOB_STATUS_PAPEROUT, "\u7f3a\u7eb8"),
@@ -685,6 +686,14 @@ def run_job(
                         progress_phase = "\u6b63\u5728\u6253\u5370\u2026"
                     if job.is_paused():
                         progress_phase = "\u5df2\u6682\u505c"
+                    else:
+                        waiting_for = time.monotonic() - last_progress_time
+                        if waiting_for >= _WAITING_NOTICE_AFTER:
+                            waiting_minutes = max(3, int(waiting_for // 60.0))
+                            progress_phase = (
+                                "\u6b63\u5728\u7b49\u5f85\u6253\u5370\u673a\u54cd\u5e94"
+                                f"\uff08\u5df2 {waiting_minutes} \u5206\u949f\u65e0\u8fdb\u5c55\uff09"
+                            )
                     job.set(
                         pages_done=last_pages,
                         pages_total=last_total,
@@ -738,20 +747,20 @@ def run_job(
                             job.set(phase=phase(progress_phase))
 
                     now = time.monotonic()
-                    if now >= absolute_deadline:
+                    if _ABSOLUTE_TIMEOUT > 0 and now >= absolute_deadline:
                         kill_process_tree(proc)
                         job.set(
                             state="failed",
                             phase=phase("\u6253\u5370\u8d85\u65f6"),
                             message=(
-                                "\u6253\u5370\u8d85\u8fc7 2 \u5c0f\u65f6\u7edd\u5bf9\u4e0a\u9650\uff0c"
-                                "\u5df2\u505c\u6b62\u7b49\u5f85"
+                                "\u6253\u5370\u8d85\u8fc7 2 \u5c0f\u65f6\u7edd\u5bf9\u4e0a\u9650"
                             ),
                             percent=percent,
                         )
                         return
                     if (
-                        not job.is_paused()
+                        _STALL_TIMEOUT > 0
+                        and not job.is_paused()
                         and now - last_progress_time >= _STALL_TIMEOUT
                     ):
                         kill_process_tree(proc)
@@ -760,7 +769,6 @@ def run_job(
                             phase=phase("\u6253\u5370\u505c\u6ede"),
                             message=(
                                 "\u6253\u5370\u8fde\u7eed 5 \u5206\u949f\u6ca1\u6709\u4efb\u4f55\u8fdb\u5c55\uff0c"
-                                "\u5df2\u505c\u6b62\u7b49\u5f85\uff1b"
                                 "\u6162\u901f\u9ad8\u8d28\u91cf\u6253\u5370\u4e0d\u4f1a\u88ab\u8bef\u5224"
                             ),
                             percent=percent,

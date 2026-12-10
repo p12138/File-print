@@ -289,6 +289,11 @@ def _normalize_opts(opts: dict[str, Any] | None) -> dict[str, Any]:
     back_rotation = _as_int(source.get("booklet_back_rotation", 0), 0)
     if not booklet or back_rotation not in {0, 180}:
         back_rotation = 0
+    booklet_binding = str(
+        source.get("booklet_binding", "left") or "left"
+    ).strip().lower()
+    if not booklet or booklet_binding not in {"left", "right"}:
+        booklet_binding = "left"
 
     margin = max(0.0, min(200.0, _as_float(source.get("margin_mm", 8.0), 8.0)))
     gutter = max(0.0, min(100.0, _as_float(source.get("gutter_mm", 4.0), 4.0)))
@@ -312,6 +317,7 @@ def _normalize_opts(opts: dict[str, Any] | None) -> dict[str, Any]:
         "scale": scale,
         "break_between_files": break_between_files,
         "booklet_back_rotation": back_rotation,
+        "booklet_binding": booklet_binding,
         "center": _as_bool(source.get("center", True), True),
         "border": _as_bool(source.get("border", False), False),
         "page_numbers": {
@@ -375,6 +381,7 @@ def _group_pages(
 
 def _booklet_sheet_sources(
     group: list[tuple[pymupdf.Document, int, int]],
+    binding: str = "left",
 ) -> list[list[tuple[pymupdf.Document, int, int] | None]]:
     """生成一个文件的骑马钉页序；None 表示补白格。"""
 
@@ -388,6 +395,8 @@ def _booklet_sheet_sources(
         right_back = total - 2 * sheet_index - 1
         sheets.append([padded[left_front - 1], padded[right_front - 1]])
         sheets.append([padded[left_back - 1], padded[right_back - 1]])
+    if binding == "right":
+        sheets = [list(reversed(sheet)) for sheet in sheets]
     return sheets
 
 
@@ -646,7 +655,9 @@ def impose(
                         sheet_back_flags.append(False)
                 else:
                     for sheet_index, sources in enumerate(
-                        _booklet_sheet_sources(group)
+                        _booklet_sheet_sources(
+                            group, normalized["booklet_binding"]
+                        )
                     ):
                         sheet_sources_list.append(sources)
                         sheet_back_flags.append(sheet_index % 2 == 1)
