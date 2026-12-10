@@ -214,3 +214,4 @@ python -m pytest tests -q
 - 暂停/继续由打印队列执行，打印机当场停止；若驱动不支持（如弹窗型 PDF 虚拟打印机），程序读不到队列，会直接提示“已发送”。
 - 前端仅适配 Light 模式
 - 发布包为单文件 exe（`File-print-vX.Y.Z.exe`），双击即用；onedir 形态仅供自用，分发需保持 `File-print.exe` 与 `_internal/` 同级
+- 补打面板不支持 exe 重启后恢复；作业记录保存在内存，重启后丢失。

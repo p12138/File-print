@@ -2221,3 +2221,112 @@ body.has-modal {
 
 .print-progress-fill.indeterminate { animation: print-indeterminate 1.2s linear infinite; background-size: 40px 40px; background-image: linear-gradient(45deg, rgba(255,255,255,.25) 25%, transparent 25%, transparent 50%, rgba(255,255,255,.25) 50%, rgba(255,255,255,.25) 75%, transparent 75%); }
 @keyframes print-indeterminate { from { background-position: 0 0; } to { background-position: 40px 0; } }
+
+
+/* ---------- 补打面板 ---------- */
+
+.print-attention {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 2px;
+  padding: 12px;
+  border: 1px solid rgba(255, 149, 0, .28);
+  border-radius: 10px;
+  background: rgba(255, 149, 0, .08);
+}
+
+.print-attention[hidden] {
+  display: none;
+}
+
+.print-attention-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--label);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+.print-attention-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--orange);
+  box-shadow: 0 0 0 3px rgba(255, 149, 0, .14);
+}
+
+.print-attention-reason {
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.print-attention-page-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.print-attention-page-row input {
+  width: 72px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--sys-card);
+  color: var(--label);
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.print-attention-page-row input:focus {
+  outline: 2px solid rgba(0, 122, 255, .25);
+  outline-offset: 1px;
+  border-color: var(--blue);
+}
+
+.print-attention-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.print-attention-action {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--separator);
+  background: transparent;
+  color: var(--label);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.print-attention-action:hover:not(:disabled) {
+  background: rgba(255, 255, 255, .55);
+}
+
+.print-attention-action:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.print-attention-action.is-primary {
+  border-color: var(--blue);
+  background: var(--blue);
+  color: #fff;
+}
+
+.print-attention-action.is-primary:hover:not(:disabled) {
+  filter: brightness(.94);
+}

@@ -228,3 +228,285 @@ def test_run_job_degrades_to_done_when_spooler_list_raises(monkeypatch):
 
     assert job.state == "done"
     assert job.percent is None
+
+
+import app as app_module
+import pymupdf
+
+
+class _StopRun(BaseException):
+    pass
+
+
+class _ImmediateThread:
+    def __init__(self, target, args=(), kwargs=None, **options):
+        self.target = target
+        self.args = args
+        self.kwargs = dict(kwargs or {})
+        self.daemon = options.pop("daemon", False)
+
+    def start(self):
+        self.target(*self.args, **self.kwargs)
+
+
+def _install_attention_job_mocks(monkeypatch, get_job):
+    list_jobs = iter(
+        [[], [{"job_id": 17, "document": "fake"}]]
+    )
+    _install_run_job_mocks(
+        monkeypatch,
+        list_jobs=lambda _: next(list_jobs),
+        get_job=get_job,
+        returncode=0,
+    )
+
+
+def test_attention_requires_three_consecutive_error_observations(monkeypatch):
+    calls = 0
+
+    def get_job(*args):
+        nonlocal calls
+        calls += 1
+        if calls <= 3:
+            return {
+                "pages_printed": 1,
+                "total_pages": 10,
+                "status": print_jobs.spooler.JOB_STATUS_ERROR,
+            }
+        raise _StopRun()
+
+    _install_attention_job_mocks(monkeypatch, get_job)
+    job = print_jobs.create_job("attention-debounce-job")
+
+    with pytest.raises(_StopRun):
+        print_jobs.run_job(
+            job,
+            [],
+            {},
+            "fake.pdf",
+            "Fake Printer",
+            1,
+            "simplex",
+            direct=True,
+        )
+
+    assert calls == 4
+    assert job.state == "attention"
+    assert job.attention_reason == print_jobs._ATTENTION_BITS[0][1]
+    assert job.attention_page == 2
+
+
+def test_attention_clears_when_spooler_status_recovers(monkeypatch):
+    calls = 0
+
+    def get_job(*args):
+        nonlocal calls
+        calls += 1
+        if calls <= 3:
+            return {
+                "pages_printed": 1,
+                "total_pages": 10,
+                "status": print_jobs.spooler.JOB_STATUS_ERROR,
+            }
+        if calls == 4:
+            return {
+                "pages_printed": 1,
+                "total_pages": 10,
+                "status": 0,
+            }
+        raise _StopRun()
+
+    _install_attention_job_mocks(monkeypatch, get_job)
+    job = print_jobs.create_job("attention-recovery-job")
+
+    with pytest.raises(_StopRun):
+        print_jobs.run_job(
+            job,
+            [],
+            {},
+            "fake.pdf",
+            "Fake Printer",
+            1,
+            "simplex",
+            direct=True,
+        )
+
+    assert calls == 5
+    assert job.state == "printing"
+    assert job.attention_reason == ""
+    assert job.attention_page == 0
+
+
+def _make_page_marker_pdf(path, page_count=5):
+    doc = pymupdf.open()
+    try:
+        for index in range(page_count):
+            page = doc.new_page()
+            page.insert_text((72, 72), f"page-{index + 1}")
+        doc.save(str(path))
+    finally:
+        doc.close()
+    return path
+
+
+def _seed_attention_job(
+    job_id,
+    pdf_path,
+    *,
+    pages_total,
+    copy_count=1,
+    attention_page=1,
+):
+    job = print_jobs.create_job(job_id)
+    job.set(
+        state="attention",
+        phase="attention",
+        pages_total=pages_total,
+        pages_done=0,
+        percent=0,
+        out_path=str(pdf_path),
+        printer_name="Test Printer",
+        duplex_mode="long",
+        copy_count=copy_count,
+        attention_reason="stuck",
+        attention_page=attention_page,
+    )
+    return job
+
+
+def _install_reprint_mocks(monkeypatch, new_job_id):
+    run_calls = []
+
+    def capture_run_job(*args, **kwargs):
+        run_calls.append((args, kwargs))
+
+    monkeypatch.setattr(app_module.storage, "new_job_id", lambda: new_job_id)
+    monkeypatch.setattr(app_module.print_jobs, "run_job", capture_run_job)
+    monkeypatch.setattr(app_module.threading, "Thread", _ImmediateThread)
+    return run_calls
+
+
+def _post_reprint(client, job_id, action, page=None):
+    payload = {"action": action}
+    if page is not None:
+        payload["page"] = page
+    return client.post(f"/api/print/{job_id}/reprint", json=payload)
+
+
+def _pdf_texts(path):
+    with pymupdf.open(str(path)) as doc:
+        return [page.get_text().strip() for page in doc]
+
+
+def _assert_reprint_job(job_id, expected_texts, run_calls):
+    new_job = print_jobs.get_job(job_id)
+    assert new_job is not None
+    assert new_job.printer_name == "Test Printer"
+    assert new_job.duplex_mode == "long"
+    assert new_job.copy_count == 1
+    assert new_job.pages_total == len(expected_texts)
+    assert _pdf_texts(new_job.out_path) == expected_texts
+    assert len(run_calls) == 1
+    args, kwargs = run_calls[0]
+    assert args[4] == "Test Printer"
+    assert args[5] == 1
+    assert args[6] == "long"
+    assert kwargs == {"direct": True, "phase_prefix": "\u8865\u6253"}
+
+
+@pytest.mark.parametrize(
+    ("requested_page", "expected_texts"),
+    [
+        (2, ["page-2"]),
+        (0, ["page-1"]),
+        (99, ["page-5"]),
+    ],
+)
+def test_reprint_page_clamps_to_source_range(
+    monkeypatch, tmp_path, requested_page, expected_texts
+):
+    job_id = "b" * 32
+    new_job_id = "c" * 32
+    pdf_path = _make_page_marker_pdf(tmp_path / "source.pdf")
+    old_job = _seed_attention_job(job_id, pdf_path, pages_total=5)
+    run_calls = _install_reprint_mocks(monkeypatch, new_job_id)
+
+    response = _post_reprint(
+        app_module.app.test_client(), job_id, "page", requested_page
+    )
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body == {"ok": True, "job_id": new_job_id}
+    assert old_job.state == "cancelled"
+    assert old_job.phase == "\u5df2\u64a4\u5355\uff08\u8f6c\u4e3a\u8865\u6253\uff09"
+    _assert_reprint_job(new_job_id, expected_texts, run_calls)
+
+
+def test_reprint_from_page_includes_remainder(monkeypatch, tmp_path):
+    job_id = "b" * 32
+    new_job_id = "c" * 32
+    pdf_path = _make_page_marker_pdf(tmp_path / "source.pdf")
+    _seed_attention_job(job_id, pdf_path, pages_total=5)
+    run_calls = _install_reprint_mocks(monkeypatch, new_job_id)
+
+    response = _post_reprint(
+        app_module.app.test_client(), job_id, "from", 4
+    )
+
+    assert response.status_code == 200
+    _assert_reprint_job(new_job_id, ["page-4", "page-5"], run_calls)
+
+
+@pytest.mark.parametrize(
+    ("action", "requested_page", "expected_texts"),
+    [
+        ("page", 7, ["page-2"]),
+        ("all", None, ["page-1", "page-2", "page-3", "page-4", "page-5"]),
+    ],
+)
+def test_reprint_accounts_for_copy_count(
+    monkeypatch, tmp_path, action, requested_page, expected_texts
+):
+    job_id = "b" * 32
+    new_job_id = "c" * 32
+    pdf_path = _make_page_marker_pdf(tmp_path / "source.pdf")
+    _seed_attention_job(
+        job_id,
+        pdf_path,
+        pages_total=10,
+        copy_count=2,
+        attention_page=7,
+    )
+    run_calls = _install_reprint_mocks(monkeypatch, new_job_id)
+
+    response = _post_reprint(
+        app_module.app.test_client(), job_id, action, requested_page
+    )
+
+    assert response.status_code == 200
+    _assert_reprint_job(new_job_id, expected_texts, run_calls)
+
+
+def test_reprint_rejects_non_attention_job(monkeypatch, tmp_path):
+    job_id = "b" * 32
+    pdf_path = _make_page_marker_pdf(tmp_path / "source.pdf")
+    job = print_jobs.create_job(job_id)
+    job.set(
+        state="printing",
+        out_path=str(pdf_path),
+        printer_name="Test Printer",
+        pages_total=5,
+    )
+    run_calls = _install_reprint_mocks(monkeypatch, "c" * 32)
+
+    response = _post_reprint(
+        app_module.app.test_client(), job_id, "page", 1
+    )
+
+    assert response.status_code == 400
+    assert response.get_json()["ok"] is False
+    assert run_calls == []
+    assert job.state == "printing"
+    assert job.cancel_event.is_set() is False
+    assert not (tmp_path / f"{job_id}_reprint.pdf").exists()

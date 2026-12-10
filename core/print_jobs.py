@@ -18,6 +18,13 @@ from . import printing
 from . import spooler
 
 _TERMINAL_STATES = {"done", "failed", "cancelled"}
+_ATTENTION_DEBOUNCE = 3
+_ATTENTION_BITS = (
+    (spooler.JOB_STATUS_ERROR, "\u5361\u7eb8"),
+    (spooler.JOB_STATUS_PAPEROUT, "\u7f3a\u7eb8"),
+    (spooler.JOB_STATUS_OFFLINE, "\u6253\u5370\u673a\u79bb\u7ebf"),
+    (spooler.JOB_STATUS_BLOCKED_DEVQ, "\u8bbe\u5907\u963b\u585e"),
+)
 
 
 class PrintCancelled(Exception):
@@ -63,6 +70,12 @@ class PrintJob:
     method: str | None = None
     cmd: str | None = None
     message: str = ""
+    out_path: str = ""
+    printer_name: str = ""
+    duplex_mode: str = "simplex"
+    copy_count: int = 1
+    attention_reason: str = ""
+    attention_page: int = 0
     started_at: float = field(default_factory=time.time)
     finished_at: float | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -72,6 +85,7 @@ class PrintJob:
     _spooler_job_id: int | None = field(default=None, repr=False)
     _printer_name: str = field(default="", repr=False)
     _spooler_cancel_attempted: bool = field(default=False, repr=False)
+    _reprint_handoff: bool = field(default=False, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     def set(self, **fields: Any) -> None:
@@ -112,14 +126,14 @@ class PrintJob:
                 return
             time.sleep(0.12)
 
-    def _cancel_spooler_job(self) -> None:
+    def _cancel_spooler_job(self, force: bool = False) -> None:
         with self._lock:
             job_id = self._spooler_job_id
             printer_name = self._printer_name
             if (
                 job_id is None
                 or not printer_name
-                or self._spooler_cancel_attempted
+                or (self._spooler_cancel_attempted and not force)
             ):
                 return
             self._spooler_cancel_attempted = True
@@ -134,6 +148,22 @@ class PrintJob:
                 job_id,
                 printer_name,
             )
+
+    def is_reprint_handoff(self) -> bool:
+        with self._lock:
+            return self._reprint_handoff
+
+    def cancel_for_reprint(self) -> None:
+        with self._lock:
+            self._reprint_handoff = True
+            self.cancel_event.set()
+            self.state = "cancelled"
+            self.phase = "\u5df2\u64a4\u5355\uff08\u8f6c\u4e3a\u8865\u6253\uff09"
+            self.message = "\u65e7\u4f5c\u4e1a\u5df2\u64a4\u5355\uff0c\u6b63\u5728\u51c6\u5907\u8865\u6253"
+            proc = self.process
+        self._cancel_spooler_job(force=True)
+        if proc is not None and proc.poll() is None:
+            kill_process_tree(proc)
 
     def pause(self) -> bool:
         action: tuple[str, int] | None = None
@@ -210,11 +240,17 @@ class PrintJob:
                 "method": self.method,
                 "cmd": self.cmd,
                 "message": self.message,
+                "attention_reason": self.attention_reason,
+                "attention_page": self.attention_page,
+                "printer_name": self.printer_name,
+                "duplex_mode": self.duplex_mode,
+                "copy_count": self.copy_count,
                 "started_at": self.started_at,
                 "finished_at": self.finished_at,
                 "ok": self.state == "done",
                 "paused": self.state == "paused",
                 "can_pause": self.state in {"imposing", "printing", "paused"},
+                "can_reprint": self.state == "attention",
             }
 
 
@@ -274,39 +310,14 @@ def run_job(
     printer: str,
     copies: Any,
     duplex: str,
+    direct: bool = False,
+    phase_prefix: str = "",
 ) -> None:
     """在后台线程执行拼版与打印。"""
 
     stage = "imposing"
     printer_name = str(printer or "").strip()
     try:
-        job.set(state="imposing", phase="正在拼版…")
-        result = impose_core.impose(
-            items,
-            options,
-            out_path,
-            on_progress=job.impose_progress,
-            check_cancel=job.raise_if_cancelled,
-            check_pause=job.wait_if_paused,
-        )
-        applog.get().info(
-            "拼版 %s 份 → %s 页 / %s 张纸 · 用时 %sms",
-            len(items), result.get("source_pages", 0), result.get("paper_sheets", 0),
-            round((time.time() - job.started_at) * 1000),
-        )
-        job.set(
-            sheets=int(result.get("sheets", 0) or 0),
-            paper_sheets=int(result.get("paper_sheets", 0) or 0),
-        )
-
-        doc = pymupdf.open(out_path)
-        try:
-            pages = int(doc.page_count)
-        finally:
-            doc.close()
-        if pages <= 0:
-            raise ValueError("拼版结果没有页面")
-
         try:
             copy_count = max(1, min(99, int(copies)))
         except (TypeError, ValueError):
@@ -315,13 +326,57 @@ def run_job(
         if duplex_mode not in {"simplex", "long", "short"}:
             duplex_mode = "simplex"
 
+        def phase(text: str) -> str:
+            return f"{phase_prefix}{text}" if phase_prefix else text
+
+        job.set(
+            out_path=str(out_path),
+            printer_name=printer_name,
+            duplex_mode=duplex_mode,
+            copy_count=copy_count,
+        )
+        if direct:
+            stage = "printing"
+            job.set(
+                state="printing",
+                phase=phase("\u6b63\u5728\u51c6\u5907\u8865\u6253\u2026"),
+                percent=0,
+            )
+        else:
+            job.set(state="imposing", phase=phase("\u6b63\u5728\u62fc\u7248\u2026"))
+            result = impose_core.impose(
+                items,
+                options,
+                out_path,
+                on_progress=job.impose_progress,
+                check_cancel=job.raise_if_cancelled,
+                check_pause=job.wait_if_paused,
+            )
+            applog.get().info(
+                "\u62fc\u7248 %s \u4efd \u2192 %s \u9875 / %s \u5f20\u7eb8 \u00b7 \u7528\u65f6 %sms",
+                len(items), result.get("source_pages", 0), result.get("paper_sheets", 0),
+                round((time.time() - job.started_at) * 1000),
+            )
+            job.set(
+                sheets=int(result.get("sheets", 0) or 0),
+                paper_sheets=int(result.get("paper_sheets", 0) or 0),
+            )
+
+        doc = pymupdf.open(out_path)
+        try:
+            pages = int(doc.page_count)
+        finally:
+            doc.close()
+        if pages <= 0:
+            raise ValueError("\u62fc\u7248\u7ed3\u679c\u6ca1\u6709\u9875\u9762")
+
         pages_total = pages * copy_count
         stage = "printing"
         job.set(
             pages_total=pages_total,
             pages_done=0,
             state="printing",
-            phase=f"正在打印 0/{pages_total} 页",
+            phase=phase(f"\u6b63\u5728\u6253\u5370 0/{pages_total} \u9875"),
             percent=0,
         )
 
@@ -381,8 +436,8 @@ def run_job(
                         except Exception:
                             detail = ""
                     return RuntimeError(
-                        "SumatraPDF 打印失败："
-                        + (detail or f"退出码 {proc.returncode}")
+                        "SumatraPDF \u6253\u5370\u5931\u8d25\uff1a"
+                        + (detail or f"\u9000\u51fa\u7801 {proc.returncode}")
                     )
 
                 spooler_job_id: int | None = None
@@ -398,11 +453,11 @@ def run_job(
                         try:
                             current_jobs = spooler.list_jobs(printer_name)
                             if getattr(spooler, "_last_list_ok", None) is False:
-                                degraded_reason = "无法读取打印队列"
+                                degraded_reason = "\u65e0\u6cd5\u8bfb\u53d6\u6253\u5370\u961f\u5217"
                                 break
                         except Exception as exc:
                             applog.get().warning("spooler discovery failed: %s", exc)
-                            degraded_reason = "无法读取打印队列"
+                            degraded_reason = "\u65e0\u6cd5\u8bfb\u53d6\u6253\u5370\u961f\u5217"
                             break
                         new_ids = [
                             int(item.get("job_id"))
@@ -448,27 +503,27 @@ def run_job(
                     if return_code is not None:
                         if return_code != 0:
                             raise sumatra_failure()
-                        degraded_reason = "未找到打印队列作业"
+                        degraded_reason = "\u672a\u627e\u5230\u6253\u5370\u961f\u5217\u4f5c\u4e1a"
                         break
                     if time.monotonic() >= discovery_deadline:
-                        degraded_reason = "30 秒内未找到新作业"
+                        degraded_reason = "30 \u79d2\u5185\u672a\u627e\u5230\u65b0\u4f5c\u4e1a"
                         break
                     time.sleep(0.3)
 
                 if spooler_job_id is None:
-                    reason = degraded_reason or "无法读取打印队列进度"
+                    reason = degraded_reason or "\u65e0\u6cd5\u8bfb\u53d6\u6253\u5370\u961f\u5217\u8fdb\u5ea6"
                     job.set(
                         state="done",
                         method="sumatrapdf",
                         percent=None,
-                        phase="已发送到打印机（无法读取进度）",
+                        phase=phase("\u5df2\u53d1\u9001\u5230\u6253\u5370\u673a\uff08\u65e0\u6cd5\u8bfb\u53d6\u8fdb\u5ea6\uff09"),
                         message=(
-                            f"已发送打印任务到 {printer_name}；"
-                            f"{reason}，无法读取真实进度"
+                            f"\u5df2\u53d1\u9001\u6253\u5370\u4efb\u52a1\u5230 {printer_name}\uff1b"
+                            f"{reason}\uff0c\u65e0\u6cd5\u8bfb\u53d6\u771f\u5b9e\u8fdb\u5ea6"
                         ),
                     )
                     applog.get().info(
-                        "打印 → %s · duplex=%s · 通道=sumatrapdf · 降级为已发送",
+                        "\u6253\u5370 \u2192 %s \u00b7 duplex=%s \u00b7 \u901a\u9053=sumatrapdf \u00b7 \u964d\u7ea7\u4e3a\u5df2\u53d1\u9001",
                         printer_name,
                         duplex_mode,
                     )
@@ -477,7 +532,10 @@ def run_job(
                     return
 
                 last_pages = 0
-                last_total = 0
+                last_total = pages_total
+                stable_total = pages_total
+                attention_candidate = ""
+                attention_count = 0
                 tracking_deadline = time.monotonic() + 20.0 * 60.0
                 while True:
                     if job.cancel_event.is_set():
@@ -500,11 +558,11 @@ def run_job(
                                 pages_done=last_total,
                                 pages_total=last_total,
                                 percent=100,
-                                phase="打印完成",
-                                message=f"已打印 {last_total} 页到 {printer_name}",
+                                phase=phase("\u6253\u5370\u5b8c\u6210"),
+                                message=f"\u5df2\u6253\u5370 {last_total} \u9875\u5230 {printer_name}",
                             )
                             applog.get().info(
-                                "打印 → %s · duplex=%s · 通道=sumatrapdf · %s 页",
+                                "\u6253\u5370 \u2192 %s \u00b7 duplex=%s \u00b7 \u901a\u9053=sumatrapdf \u00b7 %s \u9875",
                                 printer_name,
                                 duplex_mode,
                                 last_total,
@@ -517,11 +575,11 @@ def run_job(
                                 state="done",
                                 method="sumatrapdf",
                                 percent=None,
-                                phase="打印完成",
-                                message=f"已发送到 {printer_name}；作业已离开队列（{last_pages} 页，未获取到总页数）",
+                                phase=phase("\u6253\u5370\u5b8c\u6210"),
+                                message=f"\u5df2\u53d1\u9001\u5230 {printer_name}\uff1b\u4f5c\u4e1a\u5df2\u79bb\u5f00\u961f\u5217\uff08{last_pages} \u9875\uff0c\u672a\u83b7\u53d6\u5230\u603b\u9875\u6570\uff09",
                             )
                             applog.get().info(
-                                "打印 → %s · duplex=%s · 通道=sumatrapdf · 已发送",
+                                "\u6253\u5370 \u2192 %s \u00b7 duplex=%s \u00b7 \u901a\u9053=sumatrapdf \u00b7 \u5df2\u53d1\u9001",
                                 printer_name,
                                 duplex_mode,
                             )
@@ -537,42 +595,93 @@ def run_job(
                                 )
                             job.set(
                                 state="failed",
-                                phase="打印失败",
+                                phase=phase("\u6253\u5370\u5931\u8d25"),
                                 pages_done=last_pages,
                                 pages_total=last_total,
                                 percent=percent,
-                                message=f"已打印 {last_pages}/{last_total} 页后作业消失",
+                                message=f"\u5df2\u6253\u5370 {last_pages}/{last_total} \u9875\u540e\u4f5c\u4e1a\u6d88\u5931",
                             )
                             return
 
-                    last_pages = int(info.get("pages_printed", 0) or 0)
-                    last_total = int(info.get("total_pages", 0) or 0)
+                    observed_pages = int(info.get("pages_printed", 0) or 0)
+                    observed_total = int(info.get("total_pages", 0) or 0)
+                    last_pages = max(last_pages, observed_pages)
+                    if observed_total > 0:
+                        stable_total = max(stable_total, observed_total)
+                    last_total = stable_total
+                    status = int(info.get("status", 0) or 0)
+
                     if last_total > 0:
                         percent = min(
                             100.0,
                             last_pages * 100.0 / max(last_total, 1),
                         )
                         progress_phase = (
-                            f"正在打印 {last_pages}/{last_total} 页"
+                            f"\u6b63\u5728\u6253\u5370 {last_pages}/{last_total} \u9875"
                         )
                     else:
                         percent = None
-                        progress_phase = "正在打印…"
+                        progress_phase = "\u6b63\u5728\u6253\u5370\u2026"
                     if job.is_paused():
-                        progress_phase = "已暂停"
+                        progress_phase = "\u5df2\u6682\u505c"
                     job.set(
                         pages_done=last_pages,
                         pages_total=last_total,
                         percent=percent,
-                        phase=progress_phase,
                     )
+
+                    active_reason = next(
+                        (
+                            reason
+                            for bit, reason in _ATTENTION_BITS
+                            if status & bit
+                        ),
+                        "",
+                    )
+                    if active_reason:
+                        if active_reason == attention_candidate:
+                            attention_count += 1
+                        else:
+                            attention_candidate = active_reason
+                            attention_count = 1
+                        if attention_count >= _ATTENTION_DEBOUNCE:
+                            page = min(
+                                max(1, last_pages + 1),
+                                max(1, stable_total),
+                            )
+                            already_matching = (
+                                job.state == "attention"
+                                and job.attention_reason == active_reason
+                            )
+                            if not already_matching:
+                                job.set(
+                                    state="attention",
+                                    attention_reason=active_reason,
+                                    attention_page=page,
+                                    phase=phase(
+                                        f"\u6253\u5370\u5f02\u5e38\uff1a{active_reason}"
+                                        f"\uff08\u5361\u5728\u7b2c {page} \u9875\uff09"
+                                    ),
+                                )
+                    else:
+                        attention_candidate = ""
+                        attention_count = 0
+                        if job.state == "attention":
+                            job.set(
+                                state="printing",
+                                attention_reason="",
+                                attention_page=0,
+                                phase=phase(progress_phase),
+                            )
+                        else:
+                            job.set(phase=phase(progress_phase))
 
                     if time.monotonic() >= tracking_deadline:
                         kill_process_tree(proc)
                         job.set(
                             state="failed",
-                            phase="打印超时",
-                            message="打印超时，已停止等待",
+                            phase=phase("\u6253\u5370\u8d85\u65f6"),
+                            message="\u6253\u5370\u8d85\u65f6\uff0c\u5df2\u505c\u6b62\u7b49\u5f85",
                             percent=percent,
                         )
                         return
@@ -598,13 +707,13 @@ def run_job(
                 state="done",
                 method=result.get("method"),
                 cmd=result.get("cmd"),
-                message=result.get("message") or "打印任务已发送",
+                message=result.get("message") or "\u6253\u5370\u4efb\u52a1\u5df2\u53d1\u9001",
                 percent=None,
-                phase="打印完成",
+                phase=phase("\u6253\u5370\u5b8c\u6210"),
             )
             applog.get().info(
-                "打印 → %s · duplex=%s · 通道=%s · %s 页",
-                printer_name or "未选择", duplex_mode, result.get("method"), job.pages_total,
+                "\u6253\u5370 \u2192 %s \u00b7 duplex=%s \u00b7 \u901a\u9053=%s \u00b7 %s \u9875",
+                printer_name or "\u672a\u9009\u62e9", duplex_mode, result.get("method"), job.pages_total,
             )
             cmd = result.get("cmd")
             if cmd:
@@ -614,27 +723,31 @@ def run_job(
                 state="failed",
                 method=result.get("method"),
                 cmd=result.get("cmd"),
-                message=result.get("message") or "打印失败",
+                message=result.get("message") or "\u6253\u5370\u5931\u8d25",
                 percent=None,
-                phase="打印失败",
+                phase=phase("\u6253\u5370\u5931\u8d25"),
             )
     except PrintCancelled:
+        if job.is_reprint_handoff():
+            return
         if stage == "imposing":
-            message = "已取消拼版"
+            message = "\u5df2\u53d6\u6d88\u62fc\u7248"
             _remove_partial(out_path)
         else:
-            message = "已在打印队列中撤单；已被打印机物理吐出的页无法收回"
-        applog.get().info("打印任务已取消：%s", message)
+            message = "\u5df2\u5728\u6253\u5370\u961f\u5217\u4e2d\u64a4\u5355\uff1b\u5df2\u88ab\u6253\u5370\u673a\u7269\u7406\u5410\u51fa\u7684\u9875\u65e0\u6cd5\u6536\u56de"
+        applog.get().info("\u6253\u5370\u4efb\u52a1\u5df2\u53d6\u6d88\uff1a%s", message)
         job.set(
             state="cancelled",
-            phase="已取消",
+            phase="\u5df2\u53d6\u6d88",
             message=message,
         )
     except Exception as exc:
-        applog.get().error("[ERROR] 打印失败：%s", str(exc)[:800])
+        if job.is_reprint_handoff():
+            return
+        applog.get().error("[ERROR] \u6253\u5370\u5931\u8d25\uff1a%s", str(exc)[:800])
         job.set(
             state="failed",
-            phase="打印失败",
+            phase="\u6253\u5370\u5931\u8d25",
             message=str(exc),
         )
     finally:

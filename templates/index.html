@@ -378,6 +378,20 @@
                 <button type="button" class="print-progress-cancel" id="printCancelBtn">取消打印</button>
               </div>
             </div>
+            <div class="print-attention" id="printAttention" hidden>
+              <div class="print-attention-head"><span class="print-attention-dot"></span><span>打印异常，已暂停送印</span></div>
+              <div class="print-attention-reason" id="printAttentionReason"></div>
+              <div class="print-attention-page-row">
+                <span>卡住页</span>
+                <input type="number" id="printAttentionPage" min="1" step="1" inputmode="numeric" aria-label="补打起始页">
+                <span id="printAttentionPageInfo"></span>
+              </div>
+              <div class="print-attention-actions">
+                <button type="button" class="print-attention-action is-primary" id="printReprintPageBtn">重打卡住页</button>
+                <button type="button" class="print-attention-action" id="printReprintFromBtn">从当前页继续</button>
+                <button type="button" class="print-attention-action" id="printReprintAllBtn">重打整份</button>
+              </div>
+            </div>
           </section>
         </div>
       </aside>

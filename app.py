@@ -30,7 +30,7 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.json.ensure_ascii = False
 
 _JOB_RE = re.compile(r"^[0-9a-f]{32}$")
-VERSION = "v2.0.5"
+VERSION = "v2.0.6"
 _LOG_DETAIL_LIMIT = 800
 # 一次文件夹导入的硬上限：再多就该分批来，否则缩略图生成会把页面拖到看起来卡死。
 FOLDER_IMPORT_MAX = 2000
@@ -600,6 +600,108 @@ def api_print_resume(job_id: str):
             "message": "任务未暂停",
         }
     )
+
+
+@app.post("/api/print/<job_id>/reprint")
+def api_print_reprint(job_id: str):
+    if not _JOB_RE.fullmatch(str(job_id)):
+        return jsonify({"ok": False, "error": "\u4f5c\u4e1a\u4e0d\u5b58\u5728"}), 404
+    job = print_jobs.get_job(job_id)
+    if job is None:
+        return jsonify({"ok": False, "error": "\u4f5c\u4e1a\u4e0d\u5b58\u5728"}), 404
+    if job.state != "attention":
+        return jsonify({"ok": False, "error": "\u4ec5\u5361\u4f4f\u7684\u4f5c\u4e1a\u53ef\u8865\u6253"}), 400
+
+    payload = request.get_json(silent=True) or {}
+    action = str(payload.get("action") or "").strip().lower()
+    if action not in {"page", "from", "all"}:
+        return jsonify({"ok": False, "error": "\u8865\u6253\u65b9\u5f0f\u65e0\u6548"}), 400
+
+    pages_total = int(job.pages_total or 0)
+    if pages_total <= 0:
+        return jsonify({"ok": False, "error": "\u4f5c\u4e1a\u9875\u6570\u65e0\u6548"}), 400
+    source_path = str(job.out_path or "")
+    if not source_path or not os.path.isfile(source_path):
+        return jsonify({"ok": False, "error": "\u539f PDF \u5df2\u4e22\u5931"}), 400
+
+    try:
+        with pymupdf.open(source_path) as source_doc:
+            pdf_pages = int(source_doc.page_count)
+    except Exception:
+        return jsonify({"ok": False, "error": "\u539f PDF \u65e0\u6cd5\u6253\u5f00"}), 400
+
+    copy_count = max(1, int(job.copy_count or 1))
+    source_count = max(1, pages_total // copy_count)
+    source_count = min(source_count, pdf_pages)
+    if source_count <= 0:
+        return jsonify({"ok": False, "error": "\u539f PDF \u9875\u6570\u65e0\u6548"}), 400
+
+    requested_page = job.attention_page or 1
+    if action != "all":
+        try:
+            requested_page = int(payload.get("page", requested_page))
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "\u9875\u7801\u65e0\u6548"}), 400
+        requested_page = max(1, min(pages_total, requested_page))
+        start = (requested_page - 1) % source_count
+    else:
+        start = 0
+
+    if action == "page":
+        selected = [start]
+    else:
+        selected = list(range(start, source_count))
+    if not selected:
+        return jsonify({"ok": False, "error": "\u8865\u6253\u9875\u7801\u65e0\u6548"}), 400
+
+    job.cancel_for_reprint()
+
+    reprint_path = Path(source_path).with_name(f"{job_id}_reprint.pdf")
+    temp_path = reprint_path.with_name(f"{job_id}_reprint.tmp.pdf")
+    try:
+        output_doc = pymupdf.open()
+        try:
+            with pymupdf.open(source_path) as source_doc:
+                for index in selected:
+                    output_doc.insert_pdf(source_doc, from_page=index, to_page=index)
+            output_doc.save(str(temp_path), garbage=3, deflate=True)
+        finally:
+            output_doc.close()
+        os.replace(temp_path, reprint_path)
+    except Exception:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        job.set(message="\u539f\u4f5c\u4e1a\u5df2\u64a4\u5355\uff0c\u4f46\u62bd\u9875\u5931\u8d25")
+        return jsonify({"ok": False, "error": "\u62bd\u53d6\u8865\u6253\u9875\u9762\u5931\u8d25"}), 500
+
+    new_job_id = storage.new_job_id()
+    new_job = print_jobs.create_job(new_job_id)
+    new_job.set(
+        pages_total=len(selected),
+        pages_done=0,
+        percent=0,
+        out_path=str(reprint_path),
+        printer_name=job.printer_name,
+        duplex_mode=job.duplex_mode,
+        copy_count=1,
+    )
+    threading.Thread(
+        target=print_jobs.run_job,
+        args=(
+            new_job,
+            [],
+            {},
+            str(reprint_path),
+            job.printer_name,
+            1,
+            job.duplex_mode,
+        ),
+        kwargs={"direct": True, "phase_prefix": "\u8865\u6253"},
+        daemon=True,
+    ).start()
+    return jsonify({"ok": True, "job_id": new_job_id})
 
 
 @app.delete("/api/items")

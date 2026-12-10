@@ -64,6 +64,9 @@ const state = {
 
 let printPollTimer = 0;
 let printJobId = '';
+let printAttentionData = null;
+let lastAttentionPage = 0;
+let reprintInFlight = false;
 
 const els = {
   dropZone: $('dropZone'),
@@ -127,6 +130,13 @@ const els = {
   printPauseBtn: $('printPauseBtn'),
   printResumeBtn: $('printResumeBtn'),
   printCancelBtn: $('printCancelBtn'),
+  printAttention: $('printAttention'),
+  printAttentionReason: $('printAttentionReason'),
+  printAttentionPageInfo: $('printAttentionPageInfo'),
+  printAttentionPage: $('printAttentionPage'),
+  printReprintPageBtn: $('printReprintPageBtn'),
+  printReprintFromBtn: $('printReprintFromBtn'),
+  printReprintAllBtn: $('printReprintAllBtn'),
   estimateSheets: $('estimateSheets'),
   estimateSource: $('estimateSource'),
   rangeWarning: $('rangeWarning'),
@@ -1553,6 +1563,13 @@ function setPrintCancelButton(cancelling = false) {
 }
 
 function setPrintPauseButtons(data) {
+  if (data && data.state === 'attention') {
+    els.printPauseBtn.hidden = true;
+    els.printResumeBtn.hidden = true;
+    els.printPauseBtn.disabled = true;
+    els.printResumeBtn.disabled = true;
+    return;
+  }
   const paused = Boolean(data && (data.paused || data.state === 'paused'));
   const canPause = Boolean(data && data.can_pause);
   els.printPauseBtn.hidden = paused;
@@ -1567,6 +1584,89 @@ function resetPrintButtons() {
   els.printPauseBtn.disabled = false;
   els.printResumeBtn.disabled = false;
   setPrintCancelButton(false);
+}
+
+function hideReprintPanel() {
+  els.printAttention.hidden = true;
+  lastAttentionPage = 0;
+  printAttentionData = null;
+  reprintInFlight = false;
+}
+
+function getReprintPage(data) {
+  const total = Math.max(0, Number(data && data.pages_total) || 0);
+  const raw = String(els.printAttentionPage.value || '').trim();
+  const page = Number(raw);
+  const valid = /^[0-9]+$/.test(raw) && Number.isInteger(page) && page >= 1 && page <= total;
+  return { page, total, valid };
+}
+
+function syncReprintButtons() {
+  const info = getReprintPage(printAttentionData);
+  const disabled = reprintInFlight || !info.valid;
+  els.printReprintPageBtn.disabled = disabled;
+  els.printReprintFromBtn.disabled = disabled;
+  els.printReprintAllBtn.disabled = disabled;
+  els.printReprintFromBtn.textContent = info.valid ? `从第 ${info.page} 页继续` : '从当前页继续';
+}
+
+function syncReprintPanel(data) {
+  printAttentionData = data;
+  els.printAttention.hidden = false;
+  const total = Math.max(0, Number(data.pages_total) || 0);
+  const backendPage = Math.max(1, Math.min(total || 1, Number(data.attention_page) || 1));
+  if (lastAttentionPage !== backendPage) {
+    els.printAttentionPage.value = String(backendPage);
+    lastAttentionPage = backendPage;
+  }
+  els.printAttentionReason.textContent = data.attention_reason || '打印通道报告异常停顿，可选择补打方式。';
+  els.printAttentionPageInfo.textContent = total > 0
+    ? `异常停在原第 ${backendPage} 页 · 共 ${total} 页`
+    : '页码数据异常，请等待状态更新。';
+  syncReprintButtons();
+}
+
+function reprintPrint(action) {
+  if (!printJobId || els.printAttention.hidden || reprintInFlight) return;
+  const info = getReprintPage(printAttentionData);
+  if (!info.valid) {
+    syncReprintButtons();
+    toast('请输入有效页码', 'error');
+    return;
+  }
+  const currentJobId = printJobId;
+  reprintInFlight = true;
+  syncReprintButtons();
+  (async () => {
+    try {
+      const result = await api(`/api/print/${encodeURIComponent(currentJobId)}/reprint`, {
+        method: 'POST',
+        body: JSON.stringify({ action, page: info.page }),
+      });
+      if (printJobId !== currentJobId) return;
+      if (!result.ok || !result.job_id) throw new Error(result.error || result.message || '补打失败');
+      stopPrintPolling();
+      hideReprintPanel();
+      printJobId = String(result.job_id);
+      els.printProgress.hidden = false;
+      setPrintCancelButton(false);
+      renderPrintProgress({
+        state: 'printing',
+        phase: '补打准备中…',
+        pages_total: 0,
+        pages_done: 0,
+        percent: 0,
+        can_pause: false,
+      });
+      toast('已提交补打任务', 'info');
+      pollPrintJob(printJobId);
+    } catch (error) {
+      if (printJobId !== currentJobId) return;
+      reprintInFlight = false;
+      syncReprintButtons();
+      toast(error.message || '补打失败', 'error');
+    }
+  })();
 }
 
 function renderPrintProgress(data) {
@@ -1585,6 +1685,7 @@ function renderPrintProgress(data) {
 
 function finishPrintJob(data) {
   stopPrintPolling();
+  hideReprintPanel();
   printJobId = '';
   els.printProgress.hidden = true;
   resetPrintButtons();
@@ -1612,6 +1713,7 @@ function finishPrintJob(data) {
 
 function abortPrintPolling(message) {
   stopPrintPolling();
+  hideReprintPanel();
   printJobId = '';
   els.printProgress.hidden = true;
   resetPrintButtons();
@@ -1632,6 +1734,11 @@ async function pollPrintJob(jobId) {
       return;
     }
     renderPrintProgress(data);
+    if (data.state === 'attention') {
+      syncReprintPanel(data);
+    } else {
+      hideReprintPanel();
+    }
     printPollTimer = window.setTimeout(() => pollPrintJob(jobId), 500);
   } catch (error) {
     if (printJobId !== jobId) return;
@@ -2123,6 +2230,10 @@ function bindActions() {
   els.printCancelBtn.addEventListener('click', cancelPrint);
   els.printPauseBtn.addEventListener('click', pausePrint);
   els.printResumeBtn.addEventListener('click', resumePrint);
+  els.printAttentionPage.addEventListener('input', syncReprintButtons);
+  els.printReprintPageBtn.addEventListener('click', () => reprintPrint('page'));
+  els.printReprintFromBtn.addEventListener('click', () => reprintPrint('from'));
+  els.printReprintAllBtn.addEventListener('click', () => reprintPrint('all'));
   els.refreshPrinters.addEventListener('click', loadPrinters);
   els.selectAll.addEventListener('change', toggleSelectAll);
   els.deleteSelected.addEventListener('click', deleteSelectedItems);
