@@ -394,6 +394,19 @@ def get_job(printer_name: str, job_id: int) -> dict[str, Any] | None:
         return None
 
 
+def queue_position(printer_name: str, job_id: int) -> int:
+    """1-based position of the job in the spooler queue; 0 when unknown."""
+
+    try:
+        jobs = list_jobs(printer_name)
+    except Exception:  # noqa: BLE001
+        return 0
+    for index, item in enumerate(jobs):
+        if int(item.get("job_id", 0) or 0) == int(job_id):
+            return index + 1
+    return 0
+
+
 def _set_job(printer_name: str, job_id: int, command: int) -> bool:
     handle = None
     api = None

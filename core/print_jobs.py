@@ -23,6 +23,9 @@ _ATTENTION_DEBOUNCE = 3
 _STALL_TIMEOUT = 0.0
 _ABSOLUTE_TIMEOUT = 0.0
 _WAITING_NOTICE_AFTER = 3.0 * 60.0
+# Windows spooler 的 Position 在部分驱动上会返回异常大值（真机实测 8216），
+# 超过上限就不当作真实排队位次，避免出现"前面还有 8215 个作业"。
+_QUEUE_POSITION_LIMIT = 20
 _ATTENTION_BITS = (
     (spooler.JOB_STATUS_ERROR, "\u5361\u7eb8"),
     (spooler.JOB_STATUS_PAPEROUT, "\u7f3a\u7eb8"),
@@ -586,6 +589,8 @@ def run_job(
                     return
 
                 last_pages = 0
+                queue_position = 0
+                queue_checked_at = 0.0
                 last_total = pages_total
                 stable_total = pages_total
                 attention_candidate = ""
@@ -675,21 +680,27 @@ def run_job(
                     if job.is_paused():
                         last_progress_time = time.monotonic()
 
-                    if observed_position > 1:
-                        percent = None
-                        progress_phase = f"排队中（前面还有 {observed_position - 1} 个作业）"
-                    elif last_total > 0:
+                    # Position 字段在部分驱动上不可靠，改用队列里的真实排序算位次。
+                    if last_pages <= 0 and time.monotonic() - queue_checked_at >= 3.0:
+                        queue_position = spooler.queue_position(
+                            printer_name, spooler_job_id
+                        )
+                        queue_checked_at = time.monotonic()
+                    if last_pages > 0 and last_total > 0:
                         percent = min(
                             100.0,
                             last_pages * 100.0 / max(last_total, 1),
                         )
-                        if last_pages <= 0:
-                            size_text = ""
-                            if observed_size > 0:
-                                size_text = f" · {observed_size / 1048576:.1f} MB"
-                            progress_phase = f"后台处理中（共 {last_total} 页{size_text}）"
-                        else:
-                            progress_phase = f"正在打印 {last_pages}/{last_total} 页"
+                        progress_phase = f"正在打印 {last_pages}/{last_total} 页"
+                    elif 1 < queue_position <= _QUEUE_POSITION_LIMIT:
+                        percent = None
+                        progress_phase = f"排队中（前面还有 {queue_position - 1} 个作业）"
+                    elif last_total > 0:
+                        percent = None
+                        size_text = ""
+                        if 0 < observed_size <= 2 * 1024 ** 3:
+                            size_text = f" · {observed_size / 1048576:.1f} MB"
+                        progress_phase = f"后台处理中（共 {last_total} 页{size_text}）"
                     else:
                         percent = None
                         progress_phase = "正在打印…"
