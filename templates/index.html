@@ -360,6 +360,28 @@
                 </select>
               </label>
             </div>
+            <div class="form-grid two print-options-grid">
+              <label class="field">
+                <span>质量</span>
+                <select id="printQuality">
+                  <option value="high" selected>高</option>
+                  <option value="medium">中</option>
+                  <option value="low">低</option>
+                  <option value="draft">草稿</option>
+                </select>
+              </label>
+              <label class="field check-field">
+                <span>适应边框</span>
+                <input type="checkbox" id="printFit" checked>
+              </label>
+              <label class="field">
+                <span>色彩</span>
+                <select id="printColor">
+                  <option value="color" selected>彩色</option>
+                  <option value="mono">黑白</option>
+                </select>
+              </label>
+            </div>
             <button type="button" class="channel-test" id="testPrintBtn">
               <span class="channel-dot"></span>
               测试打印通道（不送印）

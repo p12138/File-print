@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 from core import printing
 
 
@@ -41,3 +43,36 @@ def test_find_sumatra_ignores_relative_vendor_without_meipass(monkeypatch, tmp_p
     )
 
     assert printing._find_sumatra() is None
+
+
+
+@pytest.mark.parametrize(
+    ("fit", "color", "expected"),
+    [
+        (True, True, ["fit", "color"]),
+        (False, False, ["noscale", "monochrome"]),
+        (True, False, ["fit", "monochrome"]),
+        (False, True, ["noscale", "color"]),
+    ],
+)
+def test_sumatra_args_fit_and_color_combinations(fit, color, expected):
+    args = printing._sumatra_args(
+        "sumatra.exe", Path("test.pdf"), "Printer", 1, "simplex", fit, color
+    )
+
+    settings = args[args.index("-print-settings") + 1].split(",")
+    assert settings == expected
+
+
+def test_ghostscript_args_fit_and_color_combinations():
+    fit_color = printing._ghostscript_args(
+        "gswin64c.exe", Path("test.pdf"), "Printer", 1, "simplex", True, True
+    )
+    no_fit_mono = printing._ghostscript_args(
+        "gswin64c.exe", Path("test.pdf"), "Printer", 1, "simplex", False, False
+    )
+
+    assert "-dPDFFitPage" in fit_color
+    assert "-sColorConversionStrategy=Color" in fit_color
+    assert "-dPDFFitPage" not in no_fit_mono
+    assert "-sColorConversionStrategy=Gray" in no_fit_mono

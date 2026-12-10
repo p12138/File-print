@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -35,6 +36,16 @@ def test_print_job_snapshot_is_json_safe_and_progress_updates():
     assert snapshot["phase"] == "正在打印 1/4 页"
     assert "process" not in snapshot
     assert "cancel_event" not in snapshot
+
+
+def test_print_job_quality_fields_have_backward_compatible_defaults():
+    job = PrintJob("job-quality-defaults")
+
+    snapshot = job.to_dict()
+
+    assert snapshot["quality"] == "high"
+    assert snapshot["fit"] is True
+    assert snapshot["color"] is True
 
 
 def test_print_job_cancel_raises_print_cancelled():
@@ -398,7 +409,14 @@ def _pdf_texts(path):
         return [page.get_text().strip() for page in doc]
 
 
-def _assert_reprint_job(job_id, expected_texts, run_calls):
+def _assert_reprint_job(
+    job_id,
+    expected_texts,
+    run_calls,
+    expected_quality="high",
+    expected_fit=True,
+    expected_color=True,
+):
     new_job = print_jobs.get_job(job_id)
     assert new_job is not None
     assert new_job.printer_name == "Test Printer"
@@ -411,7 +429,16 @@ def _assert_reprint_job(job_id, expected_texts, run_calls):
     assert args[4] == "Test Printer"
     assert args[5] == 1
     assert args[6] == "long"
-    assert kwargs == {"direct": True, "phase_prefix": "\u8865\u6253"}
+    assert new_job.quality == expected_quality
+    assert new_job.fit is expected_fit
+    assert new_job.color is expected_color
+    assert kwargs == {
+        "direct": True,
+        "phase_prefix": "\u8865\u6253",
+        "quality": expected_quality,
+        "fit": expected_fit,
+        "color": expected_color,
+    }
 
 
 @pytest.mark.parametrize(
@@ -510,3 +537,203 @@ def test_reprint_rejects_non_attention_job(monkeypatch, tmp_path):
     assert job.state == "printing"
     assert job.cancel_event.is_set() is False
     assert not (tmp_path / f"{job_id}_reprint.pdf").exists()
+
+
+
+def test_run_job_rasterizes_non_high_quality_and_keeps_imposed_path(
+    monkeypatch, tmp_path
+):
+    original_path = tmp_path / "imposed.pdf"
+    original_path.write_bytes(b"original")
+    proc = _install_run_job_mocks(
+        monkeypatch,
+        list_jobs=lambda _: next(list_jobs),
+        get_job=lambda *args: next(get_job),
+        returncode=0,
+    )
+    list_jobs = iter([[], [{"job_id": 19, "document": "fake"}]])
+    get_job = iter(
+        [
+            {"pages_printed": 10, "total_pages": 10},
+            None,
+        ]
+    )
+    captured = {}
+    popen_calls = []
+
+    def fake_rasterize(src, dst, dpi, on_progress=None, check_cancel=None):
+        captured.update(src=src, dst=dst, dpi=dpi)
+        if check_cancel is not None:
+            check_cancel()
+        with open(dst, "wb") as handle:
+            handle.write(b"rasterized")
+        if on_progress is not None:
+            on_progress(1, 1)
+        return dst
+
+    def capture_popen(args, **kwargs):
+        popen_calls.append(list(args))
+        return proc
+
+    monkeypatch.setattr(print_jobs.rasterize, "rasterize_pdf", fake_rasterize)
+    monkeypatch.setattr(print_jobs.subprocess, "Popen", capture_popen)
+    job = print_jobs.create_job("quality-job")
+
+    print_jobs.run_job(
+        job,
+        [],
+        {},
+        str(original_path),
+        "Fake Printer",
+        1,
+        "simplex",
+        quality="low",
+        fit=False,
+        color=False,
+    )
+
+    assert job.state == "done"
+    assert job.quality == "low"
+    assert job.fit is False
+    assert job.color is False
+    assert job.out_path == str(original_path)
+    assert original_path.exists()
+    assert captured["src"] == str(original_path)
+    assert captured["dpi"] == 150
+    assert not Path(captured["dst"]).exists()
+    assert popen_calls
+    settings = popen_calls[0][popen_calls[0].index("-print-settings") + 1]
+    assert settings.split(",") == ["noscale", "monochrome"]
+    assert "noscale,monochrome" in job.cmd
+
+
+def test_reprint_inherits_non_default_quality_fields(monkeypatch, tmp_path):
+    job_id = "b" * 32
+    new_job_id = "c" * 32
+    pdf_path = _make_page_marker_pdf(tmp_path / "source.pdf", page_count=2)
+    old_job = _seed_attention_job(job_id, pdf_path, pages_total=2)
+    old_job.set(quality="low", fit=False, color=False)
+    run_calls = _install_reprint_mocks(monkeypatch, new_job_id)
+
+    response = _post_reprint(app_module.app.test_client(), job_id, "all")
+
+    assert response.status_code == 200
+    _assert_reprint_job(
+        new_job_id,
+        ["page-1", "page-2"],
+        run_calls,
+        expected_quality="low",
+        expected_fit=False,
+        expected_color=False,
+    )
+
+
+def _install_api_print_mocks(monkeypatch, tmp_path):
+    run_calls = []
+    job_id = "d" * 32
+
+    def capture_run_job(*args, **kwargs):
+        run_calls.append((args, kwargs))
+
+    monkeypatch.setattr(app_module.storage, "new_job_id", lambda: job_id)
+    monkeypatch.setattr(
+        app_module.storage, "output_path", lambda _: tmp_path / "print.pdf"
+    )
+    monkeypatch.setattr(app_module, "_resolve_items", lambda _: [])
+    monkeypatch.setattr(app_module, "_opts", lambda _: {})
+    monkeypatch.setattr(app_module.print_jobs, "run_job", capture_run_job)
+    monkeypatch.setattr(app_module.threading, "Thread", _ImmediateThread)
+    return run_calls
+
+
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [
+        ("low", "low"),
+        ("draft", "draft"),
+        ("medium", "medium"),
+        ("invalid-value", "high"),
+        ("", "high"),
+    ],
+)
+def test_api_print_quality_whitelist_and_bool_fields(
+    monkeypatch, tmp_path, requested, expected
+):
+    run_calls = _install_api_print_mocks(monkeypatch, tmp_path)
+    payload = {
+        "items": [],
+        "printer": "Test Printer",
+        "copies": 1,
+        "duplex": "simplex",
+        "quality": requested,
+        "fit": "0",
+        "color": "false",
+    }
+
+    response = app_module.app.test_client().post("/api/print", json=payload)
+
+    assert response.status_code == 200
+    assert len(run_calls) == 1
+    assert run_calls[0][1] == {
+        "quality": expected,
+        "fit": False,
+        "color": False,
+    }
+
+
+def test_api_print_coerces_affirmative_bool_strings(monkeypatch, tmp_path):
+    run_calls = _install_api_print_mocks(monkeypatch, tmp_path)
+    payload = {
+        "items": [],
+        "printer": "Test Printer",
+        "quality": "high",
+        "fit": "yes",
+        "color": "1",
+    }
+
+    response = app_module.app.test_client().post("/api/print", json=payload)
+
+    assert response.status_code == 200
+    assert run_calls[0][1] == {
+        "quality": "high",
+        "fit": True,
+        "color": True,
+    }
+
+
+def test_api_print_dry_run_passes_fit_and_color_to_printing(monkeypatch, tmp_path):
+    output_path = tmp_path / "dry-run.pdf"
+    calls = []
+    monkeypatch.setattr(app_module.storage, "new_job_id", lambda: "e" * 32)
+    monkeypatch.setattr(app_module.storage, "output_path", lambda _: output_path)
+    monkeypatch.setattr(app_module, "_resolve_items", lambda _: [])
+    monkeypatch.setattr(app_module, "_opts", lambda _: {})
+    monkeypatch.setattr(
+        app_module.impose_core,
+        "impose",
+        lambda *args, **kwargs: {"source_pages": 2, "paper_sheets": 1},
+    )
+
+    def capture_print_pdf(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"ok": True, "method": "dry-run", "cmd": "cmd", "message": "ok"}
+
+    monkeypatch.setattr(app_module.printing, "print_pdf", capture_print_pdf)
+    payload = {
+        "items": [],
+        "printer": "Test Printer",
+        "dry_run": True,
+        "quality": "draft",
+        "fit": False,
+        "color": "false",
+    }
+
+    response = app_module.app.test_client().post("/api/print", json=payload)
+
+    assert response.status_code == 200
+    assert len(calls) == 1
+    assert calls[0][1]["dry_run"] is True
+    assert calls[0][1]["fit"] is False
+    assert calls[0][1]["color"] is False
+
+

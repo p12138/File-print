@@ -30,7 +30,7 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.json.ensure_ascii = False
 
 _JOB_RE = re.compile(r"^[0-9a-f]{32}$")
-VERSION = "v2.0.6"
+VERSION = "v2.0.7"
 _LOG_DETAIL_LIMIT = 800
 # 一次文件夹导入的硬上限：再多就该分批来，否则缩略图生成会把页面拖到看起来卡死。
 FOLDER_IMPORT_MAX = 2000
@@ -468,6 +468,17 @@ def api_print():
         copies = body.get("copies", 1)
         duplex = str(body.get("duplex", "simplex") or "simplex")
         dry_run = _as_bool(body.get("dry_run", False))
+        quality = str(body.get("quality", "high") or "high").strip().lower()
+        if quality not in {"high", "medium", "low", "draft"}:
+            quality = "high"
+        fit = _as_bool(body.get("fit", True))
+        color = _as_bool(body.get("color", True))
+        applog.get().info(
+            "\u6253\u5370\u53c2\u6570 \u2192 quality=%s \u00b7 fit=%s \u00b7 color=%s",
+            quality,
+            fit,
+            color,
+        )
 
         if dry_run:
             impose_result = impose_core.impose(items, options, str(output))
@@ -484,6 +495,8 @@ def api_print():
                 copies=copies,
                 duplex=duplex,
                 dry_run=True,
+                fit=fit,
+                color=color,
             )
             logger = applog.get()
             logger.info(
@@ -505,6 +518,7 @@ def api_print():
         threading.Thread(
             target=print_jobs.run_job,
             args=(job, items, options, str(output), printer_name, copies, duplex),
+            kwargs={"quality": quality, "fit": fit, "color": color},
             daemon=True,
         ).start()
         return jsonify(
@@ -686,6 +700,9 @@ def api_print_reprint(job_id: str):
         printer_name=job.printer_name,
         duplex_mode=job.duplex_mode,
         copy_count=1,
+        quality=job.quality,
+        fit=job.fit,
+        color=job.color,
     )
     threading.Thread(
         target=print_jobs.run_job,
@@ -698,7 +715,13 @@ def api_print_reprint(job_id: str):
             1,
             job.duplex_mode,
         ),
-        kwargs={"direct": True, "phase_prefix": "\u8865\u6253"},
+        kwargs={
+            "direct": True,
+            "phase_prefix": "\u8865\u6253",
+            "quality": job.quality,
+            "fit": job.fit,
+            "color": job.color,
+        },
         daemon=True,
     ).start()
     return jsonify({"ok": True, "job_id": new_job_id})

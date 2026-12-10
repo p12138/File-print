@@ -170,7 +170,15 @@ def _find_ghostscript() -> str | None:
     return None
 
 
-def _sumatra_args(executable: str, path: Path, printer: str, copies: int, duplex: str) -> list[str]:
+def _sumatra_args(
+    executable: str,
+    path: Path,
+    printer: str,
+    copies: int,
+    duplex: str,
+    fit: bool = True,
+    color: bool = True,
+) -> list[str]:
     settings: list[str] = []
     if copies > 1:
         settings.append(f"{copies}x")
@@ -178,7 +186,8 @@ def _sumatra_args(executable: str, path: Path, printer: str, copies: int, duplex
         settings.append("duplexlong")
     elif duplex == "short":
         settings.append("duplexshort")
-    settings.append("fit")
+    settings.append("fit" if fit else "noscale")
+    settings.append("color" if color else "monochrome")
     return [
         executable,
         "-print-to",
@@ -191,7 +200,13 @@ def _sumatra_args(executable: str, path: Path, printer: str, copies: int, duplex
 
 
 def _ghostscript_args(
-    executable: str, path: Path, printer: str, copies: int, duplex: str
+    executable: str,
+    path: Path,
+    printer: str,
+    copies: int,
+    duplex: str,
+    fit: bool = True,
+    color: bool = True,
 ) -> list[str]:
     args = [
         executable,
@@ -204,6 +219,12 @@ def _ghostscript_args(
     ]
     if copies > 1:
         args.append(f"-dNumCopies={copies}")
+    if fit:
+        args.append("-dPDFFitPage")
+    args.append(
+        "-sColorConversionStrategy=Color" if color
+        else "-sColorConversionStrategy=Gray"
+    )
     if duplex in {"long", "short"}:
         args.append("-dDuplex")
         if duplex == "short":
@@ -241,6 +262,8 @@ def print_pdf(
     copies: int = 1,
     duplex: str = "simplex",
     dry_run: bool = False,
+    fit: bool = True,
+    color: bool = True,
 ) -> dict[str, Any]:
     """尝试发送 PDF 到打印机；全部失败时返回 ok=False，不抛异常。"""
 
@@ -262,7 +285,9 @@ def print_pdf(
 
         sumatra = _find_sumatra()
         if sumatra and printer_name:
-            args = _sumatra_args(sumatra, pdf_path, printer_name, copy_count, duplex_mode)
+            args = _sumatra_args(
+                sumatra, pdf_path, printer_name, copy_count, duplex_mode, fit, color
+            )
             command = subprocess.list2cmdline(args)
             if dry_run:
                 return _result(
@@ -286,7 +311,7 @@ def print_pdf(
         ghostscript = _find_ghostscript()
         if ghostscript and printer_name:
             args = _ghostscript_args(
-                ghostscript, pdf_path, printer_name, copy_count, duplex_mode
+                ghostscript, pdf_path, printer_name, copy_count, duplex_mode, fit, color
             )
             command = subprocess.list2cmdline(args)
             if dry_run:

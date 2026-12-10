@@ -1462,6 +1462,10 @@ input::placeholder {
   align-items: end;
 }
 
+.print-options-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .text-button {
   padding: 0;
   border: 0;

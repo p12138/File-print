@@ -118,6 +118,9 @@ const els = {
   printer: $('printer'),
   copies: $('copies'),
   duplex: $('duplex'),
+  printQuality: $('printQuality'),
+  printFit: $('printFit'),
+  printColor: $('printColor'),
   testPrintBtn: $('testPrintBtn'),
   printResult: $('printResult'),
   printResultTitle: $('printResultTitle'),
@@ -1818,6 +1821,9 @@ async function printPdf(dryRun) {
         printer: els.printer.value,
         copies: clampInt(els.copies.value, 1, 1, 99),
         duplex: els.duplex.value,
+        quality: els.printQuality.value,
+        fit: els.printFit.checked,
+        color: els.printColor.value === 'color',
       };
       body.dry_run = true;
       const data = await api('/api/print', { method: 'POST', body: JSON.stringify(body) });
@@ -1858,6 +1864,9 @@ async function printPdf(dryRun) {
       printer: els.printer.value,
       copies: clampInt(els.copies.value, 1, 1, 99),
       duplex: els.duplex.value,
+      quality: els.printQuality.value,
+      fit: els.printFit.checked,
+      color: els.printColor.value === 'color',
     };
     const data = await api('/api/print', { method: 'POST', body: JSON.stringify(body) });
     if (!data.async || !data.job_id) {

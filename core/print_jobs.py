@@ -15,6 +15,7 @@ import pymupdf
 from . import applog
 from . import impose as impose_core
 from . import printing
+from . import rasterize
 from . import spooler
 
 _TERMINAL_STATES = {"done", "failed", "cancelled"}
@@ -74,6 +75,9 @@ class PrintJob:
     printer_name: str = ""
     duplex_mode: str = "simplex"
     copy_count: int = 1
+    quality: str = "high"
+    fit: bool = True
+    color: bool = True
     attention_reason: str = ""
     attention_page: int = 0
     started_at: float = field(default_factory=time.time)
@@ -245,6 +249,9 @@ class PrintJob:
                 "printer_name": self.printer_name,
                 "duplex_mode": self.duplex_mode,
                 "copy_count": self.copy_count,
+                "quality": self.quality,
+                "fit": self.fit,
+                "color": self.color,
                 "started_at": self.started_at,
                 "finished_at": self.finished_at,
                 "ok": self.state == "done",
@@ -312,10 +319,14 @@ def run_job(
     duplex: str,
     direct: bool = False,
     phase_prefix: str = "",
+    quality: str = "high",
+    fit: bool = True,
+    color: bool = True,
 ) -> None:
     """在后台线程执行拼版与打印。"""
 
     stage = "imposing"
+    quality_temp_path: str | None = None
     printer_name = str(printer or "").strip()
     try:
         try:
@@ -325,15 +336,36 @@ def run_job(
         duplex_mode = str(duplex or "simplex").strip().lower()
         if duplex_mode not in {"simplex", "long", "short"}:
             duplex_mode = "simplex"
+        quality_mode = str(quality or "high").strip().lower()
+        if quality_mode not in rasterize.QUALITY_DPI:
+            quality_mode = "high"
+        fit_mode = bool(fit)
+        color_mode = bool(color)
 
         def phase(text: str) -> str:
             return f"{phase_prefix}{text}" if phase_prefix else text
+
+        def quality_progress(done: int, total: int) -> None:
+            job.wait_if_paused()
+            job.raise_if_cancelled()
+            percent = (float(done) / float(total) * 100.0) if total else 0.0
+            job.set(
+                pages_done=done,
+                pages_total=total,
+                percent=percent,
+                phase=phase(
+                    f"\u6b63\u5728\u8c03\u6574\u6253\u5370\u8d28\u91cf {done}/{total} \u9875"
+                ),
+            )
 
         job.set(
             out_path=str(out_path),
             printer_name=printer_name,
             duplex_mode=duplex_mode,
             copy_count=copy_count,
+            quality=quality_mode,
+            fit=fit_mode,
+            color=color_mode,
         )
         if direct:
             stage = "printing"
@@ -362,7 +394,32 @@ def run_job(
                 paper_sheets=int(result.get("paper_sheets", 0) or 0),
             )
 
-        doc = pymupdf.open(out_path)
+        print_path = str(out_path)
+        if quality_mode != "high":
+            stage = "quality"
+            dpi = rasterize.QUALITY_DPI[quality_mode]
+            quality_temp_path = str(
+                Path(out_path).with_name(
+                    f"{job.job_id}_quality_{quality_mode}_{dpi}.pdf"
+                )
+            )
+            job.set(
+                state="printing",
+                pages_done=0,
+                percent=0,
+                phase=phase("\u6b63\u5728\u8c03\u6574\u6253\u5370\u8d28\u91cf\u2026"),
+            )
+            print_path = rasterize.rasterize_pdf(
+                str(out_path),
+                quality_temp_path,
+                dpi,
+                on_progress=quality_progress,
+                check_cancel=job.raise_if_cancelled,
+            )
+            job.wait_if_paused()
+            job.raise_if_cancelled()
+
+        doc = pymupdf.open(print_path)
         try:
             pages = int(doc.page_count)
         finally:
@@ -398,23 +455,15 @@ def run_job(
                 if item.get("job_id") is not None
             }
 
-            settings: list[str] = []
-            if copy_count > 1:
-                settings.append(f"{copy_count}x")
-            settings.append("fit")
-            if duplex_mode == "long":
-                settings.append("duplexlong")
-            elif duplex_mode == "short":
-                settings.append("duplexshort")
-            args = [
+            args = printing._sumatra_args(
                 sumatra,
-                "-print-to",
+                Path(print_path),
                 printer_name,
-                "-print-settings",
-                ",".join(settings),
-                "-silent",
-                out_path,
-            ]
+                copy_count,
+                duplex_mode,
+                fit_mode,
+                color_mode,
+            )
             job.set(cmd=subprocess.list2cmdline(args))
 
             proc = subprocess.Popen(
@@ -696,10 +745,12 @@ def run_job(
         job.wait_if_paused()
         job.raise_if_cancelled()
         result = printing.print_pdf(
-            out_path,
+            print_path,
             printer_name,
             copies=copy_count,
             duplex=duplex_mode,
+            fit=fit_mode,
+            color=color_mode,
         )
         job.raise_if_cancelled()
         if result.get("ok"):
@@ -733,6 +784,8 @@ def run_job(
         if stage == "imposing":
             message = "\u5df2\u53d6\u6d88\u62fc\u7248"
             _remove_partial(out_path)
+        elif stage == "quality":
+            message = "\u5df2\u53d6\u6d88\u6253\u5370\u8d28\u91cf\u8c03\u6574"
         else:
             message = "\u5df2\u5728\u6253\u5370\u961f\u5217\u4e2d\u64a4\u5355\uff1b\u5df2\u88ab\u6253\u5370\u673a\u7269\u7406\u5410\u51fa\u7684\u9875\u65e0\u6cd5\u6536\u56de"
         applog.get().info("\u6253\u5370\u4efb\u52a1\u5df2\u53d6\u6d88\uff1a%s", message)
@@ -751,5 +804,10 @@ def run_job(
             message=str(exc),
         )
     finally:
+        if quality_temp_path is not None:
+            try:
+                Path(quality_temp_path).unlink(missing_ok=True)
+            except OSError:
+                pass
         job.set(finished_at=time.time(), process=None)
         purge_old()
