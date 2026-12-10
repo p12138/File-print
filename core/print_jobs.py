@@ -678,9 +678,14 @@ def run_job(
                             100.0,
                             last_pages * 100.0 / max(last_total, 1),
                         )
-                        progress_phase = (
-                            f"\u6b63\u5728\u6253\u5370 {last_pages}/{last_total} \u9875"
-                        )
+                        if last_pages <= 0:
+                            progress_phase = (
+                                f"\u540e\u53f0\u5904\u7406\u4e2d\uff08\u5171 {last_total} \u9875\uff09"
+                            )
+                        else:
+                            progress_phase = (
+                                f"\u6b63\u5728\u6253\u5370 {last_pages}/{last_total} \u9875"
+                            )
                     else:
                         percent = None
                         progress_phase = "\u6b63\u5728\u6253\u5370\u2026"
@@ -691,8 +696,8 @@ def run_job(
                         if waiting_for >= _WAITING_NOTICE_AFTER:
                             waiting_minutes = max(3, int(waiting_for // 60.0))
                             progress_phase = (
-                                "\u6b63\u5728\u7b49\u5f85\u6253\u5370\u673a\u54cd\u5e94"
-                                f"\uff08\u5df2 {waiting_minutes} \u5206\u949f\u65e0\u8fdb\u5c55\uff09"
+                                f"{progress_phase} \u00b7 \u5df2 {waiting_minutes} "
+                                "\u5206\u949f\u65e0\u53d8\u5316"
                             )
                     job.set(
                         pages_done=last_pages,

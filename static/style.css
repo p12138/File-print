@@ -1466,6 +1466,34 @@ input::placeholder {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.field.switch-field {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.field.switch-field > span:first-child {
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.switch.sm {
+  width: 42px;
+  height: 24px;
+}
+
+.switch.sm i::after {
+  width: 20px;
+  height: 20px;
+}
+
+.switch.sm input:checked + i::after {
+  transform: translateX(18px);
+}
+
 .text-button {
   padding: 0;
   border: 0;
