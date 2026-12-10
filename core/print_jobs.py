@@ -591,6 +591,7 @@ def run_job(
                 last_pages = 0
                 queue_position = 0
                 queue_checked_at = 0.0
+                stable_size = 0
                 last_total = pages_total
                 stable_total = pages_total
                 attention_candidate = ""
@@ -672,8 +673,9 @@ def run_job(
                     if observed_total > 0:
                         stable_total = max(stable_total, observed_total)
                     last_total = stable_total
+                    stable_size = max(stable_size, observed_size)
                     status = int(info.get("status", 0) or 0)
-                    progress_key = (last_pages, stable_total, status)
+                    progress_key = (last_pages, stable_total, status, stable_size)
                     if progress_key != last_progress_key:
                         last_progress_key = progress_key
                         last_progress_time = time.monotonic()
@@ -695,9 +697,13 @@ def run_job(
                     elif 1 < queue_position <= _QUEUE_POSITION_LIMIT:
                         percent = None
                         progress_phase = f"排队中（前面还有 {queue_position - 1} 个作业）"
+                    elif status & spooler.JOB_STATUS_PRINTING:
+                        percent = None
+                        progress_phase = f"正在打印（共 {last_total} 页，驱动未回报页数）"
                     elif last_total > 0:
                         percent = None
-                        progress_phase = f"后台处理中（共 {last_total} 页）"
+                        size_text = f" · 已发送 {stable_size / 1048576:.1f} MB" if stable_size > 0 else ""
+                        progress_phase = f"后台处理中（共 {last_total} 页{size_text}）"
                     else:
                         percent = None
                         progress_phase = "正在打印…"
