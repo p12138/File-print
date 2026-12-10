@@ -33,12 +33,15 @@
 }
 
 html {
-  min-height: 100%;
+  height: 100%;
   background: var(--sys-grouped-bg);
 }
 
 body {
-  min-height: 100vh;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   margin: 0;
   background: var(--sys-grouped-bg);
   color: var(--label);
@@ -48,7 +51,6 @@ body {
   letter-spacing: -.2px;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-}
 
 button,
 input,
@@ -96,6 +98,11 @@ code {
 }/* ---------- 布局骨架 ---------- */
 
 .app-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   max-width: 1120px;
   margin: 0 auto;
   padding: 28px 24px 0;
@@ -169,13 +176,19 @@ code {
 .workspace {
   display: grid;
   grid-template-columns: 55fr 45fr;
-  align-items: start;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  align-items: stretch;
   gap: 20px;
-  padding: 20px 0 24px;
+  padding: 20px 0 16px;
 }
 
 .panel {
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   background: var(--sys-card);
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
@@ -187,8 +200,9 @@ code {
 }
 
 .right-panel {
-  position: sticky;
-  top: 20px;
+  overflow-x: hidden;
+  position: relative;
+  overflow-y: auto;
 }
 
 .panel-heading {
@@ -536,6 +550,7 @@ code {
 }
 
 .empty-state {
+  flex: none;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -628,6 +643,9 @@ code {
 .file-list {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .file-card {
@@ -1573,8 +1591,8 @@ input::placeholder {
 }/* ---------- 吸底操作条 ---------- */
 
 .action-bar {
-  position: sticky;
-  bottom: 0;
+  position: static;
+  z-index: 20;
   z-index: 20;
   border-top: 1px solid var(--separator);
   background: rgba(242,242,247,.85);
@@ -1883,6 +1901,44 @@ input::placeholder {
 }/* ---------- 响应式 ---------- */
 
 @media (max-width: 1023px) {
+  html {
+    height: auto;
+  }
+
+  body {
+    height: auto;
+    display: block;
+    overflow: auto;
+  }
+
+  .app-shell {
+    display: block;
+    overflow: visible;
+  }
+
+  .workspace {
+    overflow: visible;
+    align-items: start;
+  }
+
+  .panel {
+    display: block;
+  }
+
+  .file-list {
+    overflow: visible;
+  }
+
+  .action-bar {
+    position: sticky;
+    bottom: 0;
+  }
+
+  .right-panel {
+    position: static;
+    overflow: visible;
+  }
+
   .workspace {
     grid-template-columns: 1fr;
   }
