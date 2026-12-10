@@ -170,6 +170,17 @@ def _find_ghostscript() -> str | None:
     return None
 
 
+def effective_duplex(duplex: str, booklet: bool = False) -> str:
+    """Normalize a duplex mode and force short-edge flip for booklets."""
+
+    mode = str(duplex or "simplex").strip().lower()
+    if mode not in {"simplex", "long", "short"}:
+        mode = "simplex"
+    if booklet:
+        mode = "short"
+    return mode
+
+
 def _sumatra_args(
     executable: str,
     path: Path,
@@ -276,9 +287,7 @@ def print_pdf(
             copy_count = max(1, min(99, int(copies)))
         except (TypeError, ValueError):
             copy_count = 1
-        duplex_mode = str(duplex or "simplex").strip().lower()
-        if duplex_mode not in {"simplex", "long", "short"}:
-            duplex_mode = "simplex"
+        duplex_mode = effective_duplex(duplex)
         printer_name = str(printer or "").strip()
 
         failures: list[str] = []

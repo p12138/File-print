@@ -286,6 +286,9 @@ def _normalize_opts(opts: dict[str, Any] | None) -> dict[str, Any]:
     break_between_files = _as_bool(source.get("break_between_files", True), True)
     if booklet:
         break_between_files = True
+    back_rotation = _as_int(source.get("booklet_back_rotation", 0), 0)
+    if not booklet or back_rotation not in {0, 180}:
+        back_rotation = 0
 
     margin = max(0.0, min(200.0, _as_float(source.get("margin_mm", 8.0), 8.0)))
     gutter = max(0.0, min(100.0, _as_float(source.get("gutter_mm", 4.0), 4.0)))
@@ -308,6 +311,7 @@ def _normalize_opts(opts: dict[str, Any] | None) -> dict[str, Any]:
         "order": order,
         "scale": scale,
         "break_between_files": break_between_files,
+        "booklet_back_rotation": back_rotation,
         "center": _as_bool(source.get("center", True), True),
         "border": _as_bool(source.get("border", False), False),
         "page_numbers": {
@@ -329,6 +333,12 @@ def _normalize_opts(opts: dict[str, Any] | None) -> dict[str, Any]:
             "size": max(4.0, min(36.0, _as_float(sheet_numbers.get("size", 8), 8))),
         },
     }
+
+
+def is_booklet(opts: dict[str, Any] | None) -> bool:
+    """Return True when the normalized options request saddle-stitch booklet."""
+
+    return bool(_normalize_opts(opts).get("booklet", False))
 
 
 def _item_pages(doc: pymupdf.Document, spec: Any) -> list[int]:
@@ -625,6 +635,7 @@ def impose(
         cell_height = available_height / rows
         booklet = normalized["booklet"]
         sheet_sources_list: list[list[tuple[pymupdf.Document, int, int] | None]] = []
+        sheet_back_flags: list[bool] = []
         if booklet:
             for group, is_image in zip(
                 groups, _group_image_flags(image_flags, True)
@@ -632,12 +643,18 @@ def impose(
                 if is_image:
                     for start in range(0, len(group), nup):
                         sheet_sources_list.append(group[start : start + nup])
+                        sheet_back_flags.append(False)
                 else:
-                    sheet_sources_list.extend(_booklet_sheet_sources(group))
+                    for sheet_index, sources in enumerate(
+                        _booklet_sheet_sources(group)
+                    ):
+                        sheet_sources_list.append(sources)
+                        sheet_back_flags.append(sheet_index % 2 == 1)
         else:
             for group in groups:
                 for start in range(0, len(group), nup):
                     sheet_sources_list.append(group[start : start + nup])
+                    sheet_back_flags.append(False)
         sheet_count = len(sheet_sources_list)
         if booklet:
             paper_sheets = sum(
@@ -665,6 +682,14 @@ def impose(
                 if source is None:
                     continue
                 doc, page_number, rotate = source
+                rotate = _normalize_rotate(
+                    rotate
+                    + (
+                        normalized["booklet_back_rotation"]
+                        if booklet and sheet_back_flags[sheet_index]
+                        else 0
+                    )
+                )
                 row, col = cells[cell_index]
                 rect = pymupdf.Rect(
                     margin + col * (cell_width + gutter),

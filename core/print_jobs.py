@@ -20,6 +20,8 @@ from . import spooler
 
 _TERMINAL_STATES = {"done", "failed", "cancelled"}
 _ATTENTION_DEBOUNCE = 3
+_STALL_TIMEOUT = 5.0 * 60.0
+_ABSOLUTE_TIMEOUT = 2.0 * 60.0 * 60.0
 _ATTENTION_BITS = (
     (spooler.JOB_STATUS_ERROR, "\u5361\u7eb8"),
     (spooler.JOB_STATUS_PAPEROUT, "\u7f3a\u7eb8"),
@@ -336,6 +338,8 @@ def run_job(
         duplex_mode = str(duplex or "simplex").strip().lower()
         if duplex_mode not in {"simplex", "long", "short"}:
             duplex_mode = "simplex"
+        if impose_core.is_booklet(options):
+            duplex_mode = printing.effective_duplex(duplex_mode, True)
         quality_mode = str(quality or "high").strip().lower()
         if quality_mode not in rasterize.QUALITY_DPI:
             quality_mode = "high"
@@ -585,7 +589,9 @@ def run_job(
                 stable_total = pages_total
                 attention_candidate = ""
                 attention_count = 0
-                tracking_deadline = time.monotonic() + 20.0 * 60.0
+                absolute_deadline = time.monotonic() + _ABSOLUTE_TIMEOUT
+                last_progress_time = time.monotonic()
+                last_progress_key: tuple[int, int, int] | None = None
                 while True:
                     if job.cancel_event.is_set():
                         job._cancel_spooler_job()
@@ -659,6 +665,12 @@ def run_job(
                         stable_total = max(stable_total, observed_total)
                     last_total = stable_total
                     status = int(info.get("status", 0) or 0)
+                    progress_key = (last_pages, stable_total, status)
+                    if progress_key != last_progress_key:
+                        last_progress_key = progress_key
+                        last_progress_time = time.monotonic()
+                    if job.is_paused():
+                        last_progress_time = time.monotonic()
 
                     if last_total > 0:
                         percent = min(
@@ -725,12 +737,32 @@ def run_job(
                         else:
                             job.set(phase=phase(progress_phase))
 
-                    if time.monotonic() >= tracking_deadline:
+                    now = time.monotonic()
+                    if now >= absolute_deadline:
                         kill_process_tree(proc)
                         job.set(
                             state="failed",
                             phase=phase("\u6253\u5370\u8d85\u65f6"),
-                            message="\u6253\u5370\u8d85\u65f6\uff0c\u5df2\u505c\u6b62\u7b49\u5f85",
+                            message=(
+                                "\u6253\u5370\u8d85\u8fc7 2 \u5c0f\u65f6\u7edd\u5bf9\u4e0a\u9650\uff0c"
+                                "\u5df2\u505c\u6b62\u7b49\u5f85"
+                            ),
+                            percent=percent,
+                        )
+                        return
+                    if (
+                        not job.is_paused()
+                        and now - last_progress_time >= _STALL_TIMEOUT
+                    ):
+                        kill_process_tree(proc)
+                        job.set(
+                            state="failed",
+                            phase=phase("\u6253\u5370\u505c\u6ede"),
+                            message=(
+                                "\u6253\u5370\u8fde\u7eed 5 \u5206\u949f\u6ca1\u6709\u4efb\u4f55\u8fdb\u5c55\uff0c"
+                                "\u5df2\u505c\u6b62\u7b49\u5f85\uff1b"
+                                "\u6162\u901f\u9ad8\u8d28\u91cf\u6253\u5370\u4e0d\u4f1a\u88ab\u8bef\u5224"
+                            ),
                             percent=percent,
                         )
                         return

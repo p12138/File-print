@@ -30,7 +30,7 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.json.ensure_ascii = False
 
 _JOB_RE = re.compile(r"^[0-9a-f]{32}$")
-VERSION = "v2.0.7"
+VERSION = "v2.0.8"
 _LOG_DETAIL_LIMIT = 800
 # 一次文件夹导入的硬上限：再多就该分批来，否则缩略图生成会把页面拖到看起来卡死。
 FOLDER_IMPORT_MAX = 2000
@@ -468,6 +468,7 @@ def api_print():
         copies = body.get("copies", 1)
         duplex = str(body.get("duplex", "simplex") or "simplex")
         dry_run = _as_bool(body.get("dry_run", False))
+        duplex = printing.effective_duplex(duplex, impose_core.is_booklet(options))
         quality = str(body.get("quality", "high") or "high").strip().lower()
         if quality not in {"high", "medium", "low", "draft"}:
             quality = "high"
