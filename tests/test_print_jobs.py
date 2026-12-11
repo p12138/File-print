@@ -33,7 +33,7 @@ def test_print_job_snapshot_is_json_safe_and_progress_updates():
     assert snapshot["percent"] == 25
     assert snapshot["pages_done"] == 1
     assert snapshot["pages_total"] == 4
-    assert snapshot["phase"] == "正在打印 1/4 页"
+    assert snapshot["phase"] == "正在打印 第 1/4 张"
     assert "process" not in snapshot
     assert "cancel_event" not in snapshot
 
@@ -678,6 +678,7 @@ def test_api_print_quality_whitelist_and_bool_fields(
         "quality": expected,
         "fit": False,
         "color": False,
+        "page_by_page": False,
     }
 
 
@@ -698,6 +699,7 @@ def test_api_print_coerces_affirmative_bool_strings(monkeypatch, tmp_path):
         "quality": "high",
         "fit": True,
         "color": True,
+        "page_by_page": False,
     }
 
 
@@ -737,3 +739,200 @@ def test_api_print_dry_run_passes_fit_and_color_to_printing(monkeypatch, tmp_pat
     assert calls[0][1]["color"] is False
 
 
+
+
+
+
+
+
+# --- 逐张提交（page_by_page）分支测试 ---
+class _FakeDocPage:
+    def insert_pdf(self, src, from_page=0, to_page=0):
+        pass
+
+    def save(self, path):
+        with open(path, "wb") as handle:
+            handle.write(b"%PDF-1.4 fake")
+
+    def close(self):
+        pass
+
+
+class _FakeDocPages:
+    def __init__(self, page_count):
+        self.page_count = page_count
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def close(self):
+        pass
+
+    def new_page(self):
+        return _FakeDocPage()
+
+
+def _install_page_by_page_mocks(monkeypatch, tmp_path, page_count=3, copies=2):
+    """构造逐页模式的假环境：fake PDF 拆页 + fake spooler 队列。"""
+    calls = {"popen": [], "cancel": 0, "pause": 0}
+
+    def fake_open(path=None):
+        if path is None:
+            return _FakeDocPage()
+        return _FakeDocPages(page_count)
+
+    monkeypatch.setattr(print_jobs.pymupdf, "open", fake_open)
+    # run_job 在进逐页分支前会先拼版，空 items 会抛错，这里 mock 掉。
+    monkeypatch.setattr(
+        print_jobs.impose_core,
+        "impose",
+        lambda *a, **k: {"source_pages": page_count, "paper_sheets": page_count, "sheets": page_count},
+    )
+    monkeypatch.setattr(
+        print_jobs.printing,
+        "_sumatra_args",
+        lambda exe, path, printer, cp, duplex, fit, color: [
+            "sumatra.exe", "-print-to", printer, "-print-settings",
+            f"{cp}x", str(path),
+        ],
+    )
+    monkeypatch.setattr(print_jobs.printing, "hidden_kwargs", lambda: {})
+    monkeypatch.setattr(print_jobs.printing, "find_sumatra", lambda: "sumatra.exe")
+
+    proc_counter = {"n": 0}
+    state = {"seen_jobs": set(), "outstanding": []}
+
+    class _Proc:
+        def __init__(self, args):
+            self.args = list(args)
+            self.pid = 5000 + proc_counter["n"]
+            self.returncode = 0
+            self.stderr = io.StringIO("")
+            self._done = False
+
+        def poll(self):
+            return 0 if self._done else None
+
+    def fake_popen(args, **kwargs):
+        calls["popen"].append(list(args))
+        proc = _Proc(args)
+        # 每个作业分配一个 id，首次 list_jobs 发现后，get_job 先返回占用、再消失。
+        job_id = 100 + len(calls["popen"])
+        state["outstanding"].append(job_id)
+        proc._job_id = job_id
+        return proc
+
+    def fake_list_jobs(printer):
+        monkeypatch.setattr(print_jobs.spooler, "_last_list_ok", True, raising=False)
+        return [
+            {"job_id": jid, "document": "page"}
+            for jid in state["outstanding"]
+        ]
+
+    def fake_get_job(printer, job_id):
+        # 第一次读到占用（让等待循环走一轮），第二次消失（作业完成）。
+        if job_id not in state["seen_jobs"]:
+            state["seen_jobs"].add(job_id)
+            return {"status": 0, "pages_printed": 1, "total_pages": 1}
+        if job_id in state["outstanding"]:
+            state["outstanding"].remove(job_id)
+        return None
+
+    monkeypatch.setattr(print_jobs.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(print_jobs.spooler, "_last_list_ok", True, raising=False)
+    monkeypatch.setattr(print_jobs.spooler, "list_jobs", fake_list_jobs)
+    monkeypatch.setattr(print_jobs.spooler, "get_job", fake_get_job)
+    monkeypatch.setattr(print_jobs.spooler, "pause_job", lambda *a: True)
+    monkeypatch.setattr(print_jobs.spooler, "cancel_job", lambda *a: True)
+    monkeypatch.setattr(print_jobs.time, "sleep", lambda _: None)
+    return calls, state
+
+
+def test_page_by_page_counts_each_printed_page(monkeypatch, tmp_path):
+    out = tmp_path / "imposed.pdf"
+    out.write_bytes(b"%PDF-1.4")
+    calls, state = _install_page_by_page_mocks(monkeypatch, tmp_path, page_count=3, copies=2)
+
+    job = print_jobs.create_job("page-by-page-job")
+    print_jobs.run_job(
+        job, [], {}, str(out), "Fake Printer", 2, "simplex", page_by_page=True
+    )
+
+    assert job.state == "done"
+    assert job.pages_total == 6
+    assert job.pages_done == 6
+    assert job.percent == 100
+    assert job.method == "sumatrapdf-page-by-page"
+    # 6 个单页作业，每个 copies=1（"-print-settings" 后是 "1x"）。
+    assert len(calls["popen"]) == 6
+    settings = [
+        args[args.index("-print-settings") + 1]
+        for args in calls["popen"]
+    ]
+    assert settings == ["1x"] * 6
+
+
+def test_page_by_page_cleans_up_temp_pdfs(monkeypatch, tmp_path):
+    out = tmp_path / "imposed.pdf"
+    out.write_bytes(b"%PDF-1.4")
+    _install_page_by_page_mocks(monkeypatch, tmp_path, page_count=3, copies=1)
+
+    job = print_jobs.create_job("page-by-page-cleanup")
+    print_jobs.run_job(
+        job, [], {}, str(out), "Fake Printer", 1, "simplex", page_by_page=True
+    )
+
+    leftovers = list(tmp_path.glob(f"{job.job_id}_pp_*.pdf"))
+    assert leftovers == []
+
+
+def test_page_by_page_cancel_stops_loop(monkeypatch, tmp_path):
+    out = tmp_path / "imposed.pdf"
+    out.write_bytes(b"%PDF-1.4")
+    calls, state = _install_page_by_page_mocks(monkeypatch, tmp_path, page_count=5, copies=1)
+
+    job = print_jobs.create_job("page-by-page-cancel")
+    # 第一页送印后触发取消，循环应在页边界停下。
+    original_popen = print_jobs.subprocess.Popen
+
+    def cancel_after_first(*args, **kwargs):
+        proc = original_popen(*args, **kwargs)
+        if len(calls["popen"]) == 1:
+            job.cancel()
+        return proc
+
+    monkeypatch.setattr(print_jobs.subprocess, "Popen", cancel_after_first)
+
+    print_jobs.run_job(
+        job, [], {}, str(out), "Fake Printer", 1, "simplex", page_by_page=True
+    )
+
+    assert job.state == "cancelled"
+    assert job.pages_done < 5
+
+
+def test_print_phase_labels_sheets_with_source_pages():
+    job = PrintJob("job-sheets-phase")
+    assert job._print_phase(2, 5) == "正在打印 第 2/5 张"
+    job.set(source_pages=20)
+    assert job._print_phase(2, 5) == "正在打印 第 2/5 张（原稿 20 页）"
+    assert (
+        job._print_phase(2, 5, "（逐张提交）")
+        == "正在打印 第 2/5 张（原稿 20 页）（逐张提交）"
+    )
+    assert job.to_dict()["source_pages"] == 20
+
+
+def test_impose_writes_source_pages_to_job(monkeypatch, tmp_path):
+    out = tmp_path / "imposed.pdf"
+    out.write_bytes(b"%PDF-1.4")
+    calls, state = _install_page_by_page_mocks(monkeypatch, tmp_path, page_count=3, copies=1)
+    job = print_jobs.create_job("source-pages-job")
+    print_jobs.run_job(
+        job, [], {}, str(out), "Fake Printer", 1, "simplex", page_by_page=True
+    )
+    assert job.source_pages == 3
+    assert job.to_dict()["source_pages"] == 3

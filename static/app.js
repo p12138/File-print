@@ -130,6 +130,7 @@ const els = {
   duplex: $('duplex'),
   printQuality: $('printQuality'),
   printFit: $('printFit'),
+  printPageByPage: $('printPageByPage'),
   printColor: $('printColor'),
   testPrintBtn: $('testPrintBtn'),
   printResult: $('printResult'),
@@ -1954,6 +1955,7 @@ async function printPdf(dryRun, queuedBody) {
         duplex: els.duplex.value,
         quality: els.printQuality.value,
         fit: els.printFit.checked,
+        page_by_page: els.printPageByPage.checked,
         color: els.printColor.value === 'color',
       };
       body.dry_run = true;
@@ -2009,6 +2011,7 @@ function collectPrintBody() {
     duplex: els.duplex.value,
     quality: els.printQuality.value,
     fit: els.printFit.checked,
+    page_by_page: els.printPageByPage.checked,
     color: els.printColor.value === 'color',
   };
 }

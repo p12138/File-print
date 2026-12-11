@@ -74,6 +74,7 @@ class PrintJob:
     percent: float | None = 0
     sheets: int = 0
     paper_sheets: int = 0
+    source_pages: int = 0
     method: str | None = None
     cmd: str | None = None
     message: str = ""
@@ -112,13 +113,20 @@ class PrintJob:
             phase=f"正在拼版 {done}/{total} 张纸",
         )
 
+    def _print_phase(self, done: int, total: int, suffix: str = "") -> str:
+        """打印进度文案：按拼版后的张数显示，并标注拼版前原稿页数。"""
+        label = f"正在打印 第 {done}/{total} 张"
+        if self.source_pages > 0:
+            label += f"（原稿 {self.source_pages} 页）"
+        return label + suffix
+
     def print_progress(self, done: int, total: int) -> None:
         percent = (float(done) / float(total) * 100.0) if total else 0.0
         self.set(
             pages_done=done,
             pages_total=total,
             percent=percent,
-            phase=f"正在打印 {done}/{total} 页",
+            phase=self._print_phase(done, total),
         )
 
     def raise_if_cancelled(self) -> None:
@@ -210,7 +218,7 @@ class PrintJob:
             if self.state == "imposing":
                 self.phase = "正在拼版…"
             elif self.pages_total > 0:
-                self.phase = f"正在打印 {self.pages_done}/{self.pages_total} 页"
+                self.phase = self._print_phase(self.pages_done, self.pages_total)
             else:
                 self.phase = "正在打印…"
             self.state_before_pause = ""
@@ -247,6 +255,7 @@ class PrintJob:
                 "percent": self.percent,
                 "sheets": self.sheets,
                 "paper_sheets": self.paper_sheets,
+                "source_pages": self.source_pages,
                 "method": self.method,
                 "cmd": self.cmd,
                 "message": self.message,
@@ -328,6 +337,7 @@ def run_job(
     quality: str = "high",
     fit: bool = True,
     color: bool = True,
+    page_by_page: bool = False,
 ) -> None:
     """在后台线程执行拼版与打印。"""
 
@@ -400,6 +410,7 @@ def run_job(
             job.set(
                 sheets=int(result.get("sheets", 0) or 0),
                 paper_sheets=int(result.get("paper_sheets", 0) or 0),
+                source_pages=int(result.get("source_pages", 0) or 0),
             )
 
         print_path = str(out_path)
@@ -441,12 +452,15 @@ def run_job(
             pages_total=pages_total,
             pages_done=0,
             state="printing",
-            phase=phase(f"\u6b63\u5728\u6253\u5370 0/{pages_total} \u9875"),
+            phase=phase(job._print_phase(0, pages_total)),
             percent=0,
         )
 
         job.set(_printer_name=printer_name)
         sumatra = printing.find_sumatra()
+        if page_by_page and sumatra and printer_name:
+            _run_page_by_page(job, print_path, pages, copy_count, printer_name, duplex_mode, fit_mode, color_mode, sumatra, phase)
+            return
         if sumatra and printer_name:
             try:
                 existing_jobs = spooler.list_jobs(printer_name)
@@ -661,7 +675,7 @@ def run_job(
                                 pages_done=last_pages,
                                 pages_total=last_total,
                                 percent=percent,
-                                message=f"\u5df2\u6253\u5370 {last_pages}/{last_total} \u9875\u540e\u4f5c\u4e1a\u6d88\u5931",
+                                message=f"已打印 {last_pages}/{last_total} 张后作业消失",
                             )
                             return
 
@@ -693,17 +707,25 @@ def run_job(
                             100.0,
                             last_pages * 100.0 / max(last_total, 1),
                         )
-                        progress_phase = f"正在打印 {last_pages}/{last_total} 页"
+                        progress_phase = job._print_phase(last_pages, last_total)
                     elif 1 < queue_position <= _QUEUE_POSITION_LIMIT:
                         percent = None
                         progress_phase = f"排队中（前面还有 {queue_position - 1} 个作业）"
                     elif status & spooler.JOB_STATUS_PRINTING:
                         percent = None
-                        progress_phase = f"正在打印（共 {last_total} 页）"
+                        progress_phase = (
+                            f"正在打印（共 {last_total} 张"
+                            + (f"，原稿 {job.source_pages} 页" if job.source_pages else "")
+                            + "）"
+                        )
                     elif last_total > 0:
                         percent = None
                         size_text = f" · 已发送 {stable_size / 1048576:.1f} MB" if stable_size > 0 else ""
-                        progress_phase = f"后台处理中（共 {last_total} 页{size_text}）"
+                        progress_phase = (
+                            f"后台处理中（共 {last_total} 张{size_text}"
+                            + (f"，原稿 {job.source_pages} 页" if job.source_pages else "")
+                            + "）"
+                        )
                     else:
                         percent = None
                         progress_phase = "正在打印…"
@@ -874,3 +896,222 @@ def run_job(
                 pass
         job.set(finished_at=time.time(), process=None)
         purge_old()
+
+
+def _run_page_by_page(
+    job: PrintJob,
+    print_path: str,
+    pages: int,
+    copy_count: int,
+    printer_name: str,
+    duplex_mode: str,
+    fit_mode: bool,
+    color_mode: bool,
+    sumatra: str,
+    phase,
+) -> None:
+    """逐页提交：拆成品 PDF 成单页，逐页送印并等每页真正完成，软件计数进度。
+
+    仅在 page_by_page 开关打开、且有 SumatraPDF 与打印机名时由 run_job 调用。
+    默认模式完全不走这里。异常沿用 run_job 的 except/finally，不在此吞掉。
+    """
+    temp_files: list[str] = []
+    try:
+        # 拆成品 PDF 成单页临时文件，放输出同目录，任务结束后统一清理。
+        base = Path(print_path)
+        with pymupdf.open(print_path) as src:
+            for index in range(src.page_count):
+                one = pymupdf.open()
+                try:
+                    one.insert_pdf(src, from_page=index, to_page=index)
+                    part = str(
+                        base.with_name(f"{job.job_id}_pp_{index + 1:04d}.pdf")
+                    )
+                    one.save(part)
+                    temp_files.append(part)
+                finally:
+                    one.close()
+
+        pages_total = pages * copy_count
+        done = 0
+        job.set(
+            pages_total=pages_total,
+            pages_done=0,
+            percent=0,
+            state="printing",
+            phase=phase(job._print_phase(0, pages_total, "（逐张提交）")),
+        )
+
+        for _round in range(copy_count):
+            for part in temp_files:
+                job.wait_if_paused()
+                job.raise_if_cancelled()
+
+                # 记录送印前的队列作业，用于发现这一页新增的作业。
+                try:
+                    before = spooler.list_jobs(printer_name)
+                except Exception:
+                    before = []
+                baseline = {
+                    int(item.get("job_id"))
+                    for item in before
+                    if item.get("job_id") is not None
+                }
+
+                args = printing._sumatra_args(
+                    sumatra,
+                    Path(part),
+                    printer_name,
+                    1,
+                    duplex_mode,
+                    fit_mode,
+                    color_mode,
+                )
+                proc = subprocess.Popen(
+                    args,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    **printing.hidden_kwargs(),
+                )
+                job.set(process=proc)
+                try:
+                    if proc.stderr is not None and proc.poll() is not None and proc.returncode != 0:
+                        detail = ""
+                        try:
+                            detail = (proc.stderr.read() or "").strip()
+                        except Exception:
+                            detail = ""
+                        raise RuntimeError(
+                            "SumatraPDF 打印失败："
+                            + (detail or f"退出码 {proc.returncode}")
+                        )
+
+                    spooler_job_id: int | None = None
+                    degraded = False
+                    discover_deadline = time.monotonic() + 30.0
+                    while spooler_job_id is None and not degraded:
+                        if job.cancel_event.is_set():
+                            job._cancel_spooler_job()
+                            kill_process_tree(proc)
+                            raise PrintCancelled()
+                        try:
+                            current = spooler.list_jobs(printer_name)
+                        except Exception:
+                            current = []
+                        if getattr(spooler, "_last_list_ok", None) is False:
+                            degraded = True
+                            break
+                        new_ids = [
+                            int(item.get("job_id"))
+                            for item in current
+                            if item.get("job_id") is not None
+                            and int(item.get("job_id")) not in baseline
+                        ]
+                        if new_ids:
+                            spooler_job_id = min(new_ids)
+                            job.set(_spooler_job_id=spooler_job_id)
+                            if job.is_paused():
+                                try:
+                                    spooler.pause_job(printer_name, spooler_job_id)
+                                except Exception as exc:
+                                    applog.get().warning(
+                                        "spooler pause exception: %s", exc
+                                    )
+                            break
+                        if proc.poll() is not None or time.monotonic() >= discover_deadline:
+                            degraded = True
+                            break
+                        time.sleep(0.2)
+
+                    if spooler_job_id is not None:
+                        # 等这一页真正离开打印队列才计数，避免进度虚高。
+                        while True:
+                            if job.cancel_event.is_set():
+                                job._cancel_spooler_job()
+                                kill_process_tree(proc)
+                                raise PrintCancelled()
+                            try:
+                                info = spooler.get_job(printer_name, spooler_job_id)
+                            except Exception:
+                                info = None
+                            if info is None:
+                                break
+                            status = int(info.get("status", 0) or 0)
+                            active_reason = next(
+                                (reason for bit, reason in _ATTENTION_BITS if status & bit),
+                                "",
+                            )
+                            if active_reason and job.state != "attention":
+                                job.set(
+                                    state="attention",
+                                    attention_reason=active_reason,
+                                    attention_page=done + 1,
+                                    phase=phase(
+                                        f"打印异常：{active_reason}（卡在第 {done + 1} 张）"
+                                    ),
+                                )
+                            elif not active_reason and job.state == "attention":
+                                job.set(
+                                    state="printing",
+                                    attention_reason="",
+                                    attention_page=0,
+                                )
+                            if job.is_paused():
+                                job.set(phase="\u5df2\u6682\u505c")
+                            time.sleep(0.2)
+                    else:
+                        # 追踪不到队列：等进程退出即计完成，如实标注。
+                        while proc.poll() is None:
+                            if job.cancel_event.is_set():
+                                kill_process_tree(proc)
+                                raise PrintCancelled()
+                            if job.is_paused():
+                                job.wait_if_paused()
+                            time.sleep(0.2)
+                finally:
+                    job.set(process=None)
+                    if proc.stderr is not None:
+                        try:
+                            proc.stderr.close()
+                        except Exception:
+                            pass
+
+                job.raise_if_cancelled()
+                done += 1
+                job.print_progress(done, pages_total)
+                if not job.is_paused():
+                    job.set(
+                        phase=phase(job._print_phase(done, pages_total, "（逐张提交）"))
+                    )
+                applog.get().info(
+                    "逐张提交 %s → %s · 第 %s/%s 页",
+                    printer_name,
+                    duplex_mode,
+                    done,
+                    pages_total,
+                )
+
+        job.set(
+            state="done",
+            method="sumatrapdf-page-by-page",
+            pages_done=pages_total,
+            pages_total=pages_total,
+            percent=100,
+            phase=phase("打印完成"),
+            message=f"已逐张提交并打印 {pages_total} 张（原稿 {job.source_pages} 页）到 {printer_name}",
+        )
+        applog.get().info(
+            "打印 → %s · duplex=%s · 通道=sumatrapdf-page-by-page · %s 张",
+            printer_name,
+            duplex_mode,
+            pages_total,
+        )
+    finally:
+        for part in temp_files:
+            try:
+                Path(part).unlink(missing_ok=True)
+            except OSError:
+                pass

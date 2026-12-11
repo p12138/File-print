@@ -30,7 +30,7 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.json.ensure_ascii = False
 
 _JOB_RE = re.compile(r"^[0-9a-f]{32}$")
-VERSION = "v2.1.5"
+VERSION = "v2.1.6"
 _LOG_DETAIL_LIMIT = 800
 # 一次文件夹导入的硬上限：再多就该分批来，否则缩略图生成会把页面拖到看起来卡死。
 FOLDER_IMPORT_MAX = 2000
@@ -474,6 +474,7 @@ def api_print():
             quality = "high"
         fit = _as_bool(body.get("fit", True))
         color = _as_bool(body.get("color", True))
+        page_by_page = _as_bool(body.get("page_by_page", False))
         applog.get().info(
             "\u6253\u5370\u53c2\u6570 \u2192 quality=%s \u00b7 fit=%s \u00b7 color=%s",
             quality,
@@ -519,7 +520,7 @@ def api_print():
         threading.Thread(
             target=print_jobs.run_job,
             args=(job, items, options, str(output), printer_name, copies, duplex),
-            kwargs={"quality": quality, "fit": fit, "color": color},
+            kwargs={"quality": quality, "fit": fit, "color": color, "page_by_page": page_by_page},
             daemon=True,
         ).start()
         return jsonify(
