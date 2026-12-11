@@ -14,6 +14,7 @@ import pymupdf
 
 from . import applog
 from . import impose as impose_core
+from . import print_resume
 from . import printing
 from . import rasterize
 from . import spooler
@@ -295,7 +296,19 @@ class PrintJob:
                 "ok": self.state == "done",
                 "paused": self.state == "paused",
                 "can_pause": self.state in {"imposing", "printing", "paused"},
-                "can_reprint": self.state == "attention",
+                "can_reprint": (
+                    self.state in {"attention", "failed", "cancelled"}
+                    and int(self.pages_total or 0) > 0
+                ),
+                "resume_page": min(
+                    max(
+                        1,
+                        int(self.attention_page)
+                        if self.attention_page
+                        else int(self.pages_done) + 1,
+                    ),
+                    max(1, int(self.pages_total or 1)),
+                ),
             }
 
 
@@ -321,21 +334,25 @@ def snapshot(job_id: str) -> dict[str, Any] | None:
 
 
 def purge_old() -> None:
-    """清理超过 10 分钟或数量超过 20 个的旧任务。"""
+    """只清理已结束超过 10 分钟的任务；进行中（含卡纸等待）的一律保留。
+
+    数量上限同样只统计已结束的任务，避免"卡纸等太久、记录被清掉、补打入口消失"。
+    """
 
     now = time.time()
     with _JOBS_LOCK:
         expired = [
             job_id
             for job_id, job in _JOBS.items()
-            if now - float(job.finished_at or job.started_at) > 600.0
+            if job.finished_at is not None and now - float(job.finished_at) > 600.0
         ]
         for job_id in expired:
             _JOBS.pop(job_id, None)
 
-        overflow = len(_JOBS) - 20
+        finished = [job for job in _JOBS.values() if job.finished_at is not None]
+        overflow = len(finished) - 20
         if overflow > 0:
-            ordered = sorted(_JOBS.values(), key=lambda job: job.started_at)
+            ordered = sorted(finished, key=lambda job: float(job.finished_at))
             for job in ordered[:overflow]:
                 _JOBS.pop(job.job_id, None)
 
@@ -769,6 +786,7 @@ def run_job(
                         pages_total=last_total,
                         percent=percent,
                     )
+                    print_resume.record(job, print_path, last_pages, last_total)
 
                     active_reason = next(
                         (
@@ -889,6 +907,7 @@ def run_job(
                 phase=phase("\u6253\u5370\u5931\u8d25"),
             )
     except PrintCancelled:
+        print_resume.clear()
         if job.is_reprint_handoff():
             return
         if stage == "imposing":
@@ -919,6 +938,8 @@ def run_job(
                 Path(quality_temp_path).unlink(missing_ok=True)
             except OSError:
                 pass
+        if job.state == "done":
+            print_resume.clear()
         job.set(finished_at=time.time(), process=None)
         purge_old()
 
@@ -972,6 +993,7 @@ def _run_page_by_page(
             state="printing",
             phase=phase(job._print_phase(0, pages_total, "（逐张提交）")),
         )
+        print_resume.record(job, print_path, 0, pages)
 
         for _round in range(copy_count):
             for part in temp_files:
@@ -1113,6 +1135,7 @@ def _run_page_by_page(
                 job.raise_if_cancelled()
                 done += 1
                 job.print_progress(done, pages_total)
+                print_resume.record(job, print_path, min(done * per_job, pages), pages)
                 if not job.is_paused():
                     job.set(
                         phase=phase(job._print_phase(done, pages_total, "（逐张提交）"))

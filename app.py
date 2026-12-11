@@ -21,6 +21,7 @@ from werkzeug.exceptions import HTTPException
 from core import applog
 from core import impose as impose_core
 from core import printing, print_jobs, sorting, storage, webview2
+from core import print_resume
 from core import converters, images
 
 app = Flask(__name__)
@@ -30,7 +31,7 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.json.ensure_ascii = False
 
 _JOB_RE = re.compile(r"^[0-9a-f]{32}$")
-VERSION = "v2.2.0"
+VERSION = "v2.3.0"
 _LOG_DETAIL_LIMIT = 800
 # 一次文件夹导入的硬上限：再多就该分批来，否则缩略图生成会把页面拖到看起来卡死。
 FOLDER_IMPORT_MAX = 2000
@@ -625,8 +626,8 @@ def api_print_reprint(job_id: str):
     job = print_jobs.get_job(job_id)
     if job is None:
         return jsonify({"ok": False, "error": "\u4f5c\u4e1a\u4e0d\u5b58\u5728"}), 404
-    if job.state != "attention":
-        return jsonify({"ok": False, "error": "\u4ec5\u5361\u4f4f\u7684\u4f5c\u4e1a\u53ef\u8865\u6253"}), 400
+    if job.state not in {"attention", "failed", "cancelled"}:
+        return jsonify({"ok": False, "error": "\u5f53\u524d\u4efb\u52a1\u4e0d\u53ef\u8865\u6253"}), 400
 
     payload = request.get_json(silent=True) or {}
     action = str(payload.get("action") or "").strip().lower()
@@ -652,7 +653,7 @@ def api_print_reprint(job_id: str):
     if source_count <= 0:
         return jsonify({"ok": False, "error": "\u539f PDF \u9875\u6570\u65e0\u6548"}), 400
 
-    requested_page = job.attention_page or 1
+    requested_page = job.attention_page or (int(job.pages_done) + 1)
     if action != "all":
         try:
             requested_page = int(payload.get("page", requested_page))
@@ -727,6 +728,91 @@ def api_print_reprint(job_id: str):
         daemon=True,
     ).start()
     return jsonify({"ok": True, "job_id": new_job_id})
+
+
+@app.get("/api/print/resume")
+def api_print_resume_info():
+    return jsonify({"ok": True, "resume": print_resume.load()})
+
+
+@app.delete("/api/print/resume")
+def api_print_resume_discard():
+    print_resume.clear()
+    return jsonify({"ok": True})
+
+
+@app.post("/api/print/resume")
+def api_print_resume_start():
+    record = print_resume.load()
+    if not record:
+        return jsonify({"ok": False, "error": "没有可继续的打印"}), 404
+    source_path = str(record.get("out_path") or "")
+    try:
+        with pymupdf.open(source_path) as source_doc:
+            pdf_pages = int(source_doc.page_count)
+    except Exception:
+        return jsonify({"ok": False, "error": "原 PDF 无法打开"}), 400
+
+    total = min(int(record.get("pages_total") or pdf_pages), pdf_pages)
+    done = max(0, min(int(record.get("pages_done") or 0), total))
+    if total <= 0 or done >= total:
+        print_resume.clear()
+        return jsonify({"ok": False, "error": "记录显示已完成，无需继续"}), 400
+
+    resume_path = Path(source_path).with_name(f"{record.get('job_id', 'resume')}_resume.pdf")
+    temp_path = resume_path.with_name(resume_path.name + ".tmp")
+    try:
+        output_doc = pymupdf.open()
+        try:
+            with pymupdf.open(source_path) as source_doc:
+                output_doc.insert_pdf(source_doc, from_page=done, to_page=total - 1)
+            output_doc.save(str(temp_path), garbage=3, deflate=True)
+        finally:
+            output_doc.close()
+        os.replace(temp_path, resume_path)
+    except Exception:
+        try:
+            os.remove(temp_path)
+        except OSError:
+            pass
+        return jsonify({"ok": False, "error": "抽取续打页面失败"}), 500
+
+    new_job_id = storage.new_job_id()
+    new_job = print_jobs.create_job(new_job_id)
+    new_job.set(
+        pages_total=total - done,
+        pages_done=0,
+        percent=0,
+        out_path=str(resume_path),
+        printer_name=str(record.get("printer") or ""),
+        duplex_mode=str(record.get("duplex") or "simplex"),
+        copy_count=1,
+        quality=str(record.get("quality") or "high"),
+        fit=bool(record.get("fit", True)),
+        color=bool(record.get("color", True)),
+    )
+    print_resume.clear()
+    threading.Thread(
+        target=print_jobs.run_job,
+        args=(
+            new_job,
+            [],
+            {},
+            str(resume_path),
+            new_job.printer_name,
+            1,
+            new_job.duplex_mode,
+        ),
+        kwargs={
+            "direct": True,
+            "phase_prefix": "继续打印",
+            "quality": new_job.quality,
+            "fit": new_job.fit,
+            "color": new_job.color,
+        },
+        daemon=True,
+    ).start()
+    return jsonify({"ok": True, "job_id": new_job_id, "pages_left": total - done})
 
 
 @app.delete("/api/items")

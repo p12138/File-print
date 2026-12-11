@@ -154,6 +154,10 @@ const els = {
   printReprintPageBtn: $('printReprintPageBtn'),
   printReprintFromBtn: $('printReprintFromBtn'),
   printReprintAllBtn: $('printReprintAllBtn'),
+  printResumePanel: $('printResumePanel'),
+  printResumeInfo: $('printResumeInfo'),
+  printResumeLastBtn: $('printResumeLastBtn'),
+  printResumeDismissBtn: $('printResumeDismissBtn'),
   estimateSheets: $('estimateSheets'),
   estimateSource: $('estimateSource'),
   rangeWarning: $('rangeWarning'),
@@ -1751,7 +1755,10 @@ function syncReprintPanel(data) {
   printAttentionData = data;
   els.printAttention.hidden = false;
   const total = Math.max(0, Number(data.pages_total) || 0);
-  const backendPage = Math.max(1, Math.min(total || 1, Number(data.attention_page) || 1));
+  const backendPage = Math.max(
+    1,
+    Math.min(total || 1, Number(data.resume_page || data.attention_page) || 1),
+  );
   if (lastAttentionPage !== backendPage) {
     els.printAttentionPage.value = String(backendPage);
     lastAttentionPage = backendPage;
@@ -1837,6 +1844,16 @@ function renderPrintProgress(data) {
 
 function finishPrintJob(data) {
   stopPrintPolling();
+  if (data.state === 'failed' && data.can_reprint) {
+    hideReprintPanel();
+    els.printProgress.hidden = true;
+    resetPrintButtons();
+    setBusy('print', false);
+    showPrintResult(data, false);
+    syncReprintPanel(data);
+    toast(`打印中断，可从第 ${Number(data.resume_page) || 1} 页继续`, 'error');
+    return;
+  }
   hideReprintPanel();
   printJobId = '';
   els.printProgress.hidden = true;
@@ -2470,6 +2487,58 @@ function bindActions() {
   els.clearAllBtn.addEventListener('click', clearAllItems);
 }
 
+async function checkPrintResume() {
+  try {
+    const data = await api('/api/print/resume');
+    const record = data && data.resume;
+    if (!record) {
+      els.printResumePanel.hidden = true;
+      return;
+    }
+    const done = Number(record.pages_done) || 0;
+    const total = Number(record.pages_total) || 0;
+    els.printResumeInfo.textContent = `成品已完成 ${done}/${total} 页 · ${record.printer || '未指定打印机'}`;
+    els.printResumePanel.hidden = false;
+  } catch (error) {
+    els.printResumePanel.hidden = true;
+  }
+}
+
+async function startPrintResume() {
+  els.printResumeLastBtn.disabled = true;
+  try {
+    const result = await api('/api/print/resume', { method: 'POST' });
+    if (!result.ok || !result.job_id) throw new Error(result.error || '续打失败');
+    els.printResumePanel.hidden = true;
+    printJobId = String(result.job_id);
+    els.printProgress.hidden = false;
+    setPrintCancelButton(false);
+    renderPrintProgress({
+      state: 'printing',
+      phase: '继续打印准备中…',
+      pages_total: 0,
+      pages_done: 0,
+      percent: 0,
+      can_pause: false,
+    });
+    toast(`已提交续打任务（剩余 ${result.pages_left || 0} 页）`, 'info');
+    pollPrintJob(printJobId);
+  } catch (error) {
+    toast(error.message || '续打失败', 'error');
+  } finally {
+    els.printResumeLastBtn.disabled = false;
+  }
+}
+
+async function dismissPrintResume() {
+  els.printResumePanel.hidden = true;
+  try {
+    await api('/api/print/resume', { method: 'DELETE' });
+  } catch (error) {
+    // 忽略：下次启动会再次提示
+  }
+}
+
 function init() {
   els.marginValue.textContent = `${els.margin.value} mm`;
   els.gutterValue.textContent = `${els.gutter.value} mm`;
@@ -2497,6 +2566,9 @@ function init() {
   bindLog();
   bindSearch();
   bindPrintPreview();
+  els.printResumeLastBtn.addEventListener('click', startPrintResume);
+  els.printResumeDismissBtn.addEventListener('click', dismissPrintResume);
+  checkPrintResume();
   loadPrinters();
 }
 
