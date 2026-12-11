@@ -926,6 +926,33 @@ def test_print_phase_labels_sheets_with_source_pages():
     assert job.to_dict()["source_pages"] == 20
 
 
+def test_print_phase_shows_duplex_sheet_count():
+    job = PrintJob("job-duplex-sheets-phase")
+    job.set(source_pages=60, sheets=30, copy_count=2, duplex_mode="short")
+    assert (
+        job._print_phase(2, 60)
+        == "正在打印 第 2/60 张（原稿 60 页 · 拼版 30 页 · 双面用纸 30 张）"
+    )
+    assert (
+        job._print_phase(2, 60, "（逐张提交）")
+        == "正在打印 第 2/60 张（原稿 60 页 · 拼版 30 页 · 双面用纸 30 张）（逐张提交）"
+    )
+
+
+def test_print_phase_duplex_sheet_count_rules():
+    job = PrintJob("job-duplex-sheets-rules")
+    job.set(sheets=30, duplex_mode="short", copy_count=1)
+    assert "双面用纸 15 张" in job._print_phase(1, 30)
+    job.set(duplex_mode="simplex")
+    assert "双面用纸" not in job._print_phase(1, 30)
+    assert "拼版 30 页" in job._print_phase(1, 30)
+    job.set(sheets=31, duplex_mode="long", copy_count=2)
+    assert "拼版 31 页" in job._print_phase(1, 62)
+    assert "双面用纸 32 张" in job._print_phase(1, 62)
+    job.set(sheets=0)
+    assert job._print_phase(1, 1) == "正在打印 第 1/1 张"
+
+
 def test_impose_writes_source_pages_to_job(monkeypatch, tmp_path):
     out = tmp_path / "imposed.pdf"
     out.write_bytes(b"%PDF-1.4")

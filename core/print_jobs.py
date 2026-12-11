@@ -114,10 +114,24 @@ class PrintJob:
         )
 
     def _print_phase(self, done: int, total: int, suffix: str = "") -> str:
-        """打印进度文案：按拼版后的张数显示，并标注拼版前原稿页数。"""
+        """打印进度文案：按拼版张数显示，并标注原稿页数、拼版页数与双面用纸张数。"""
         label = f"正在打印 第 {done}/{total} 张"
         if self.source_pages > 0:
-            label += f"（原稿 {self.source_pages} 页）"
+            label += f"（原稿 {self.source_pages} 页"
+            if self.sheets > 0:
+                label += f" · 拼版 {self.sheets} 页"
+                if self.duplex_mode in {"long", "short"}:
+                    copies = max(1, int(self.copy_count or 1))
+                    duplex_sheets = ((int(self.sheets) + 1) // 2) * copies
+                    label += f" · 双面用纸 {duplex_sheets} 张"
+            label += "）"
+        elif self.sheets > 0:
+            label += f"（拼版 {self.sheets} 页"
+            if self.duplex_mode in {"long", "short"}:
+                copies = max(1, int(self.copy_count or 1))
+                duplex_sheets = ((int(self.sheets) + 1) // 2) * copies
+                label += f" · 双面用纸 {duplex_sheets} 张"
+            label += "）"
         return label + suffix
 
     def print_progress(self, done: int, total: int) -> None:
