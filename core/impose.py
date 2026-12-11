@@ -271,7 +271,7 @@ def _normalize_opts(opts: dict[str, Any] | None) -> dict[str, Any]:
     if booklet:
         nup = 2
     paper = str(source.get("paper", "A4") or "A4").strip()
-    if paper.lower() not in {"a4", "a5", "a6", "b5", "a3", "letter", "auto"}:
+    if paper.lower() not in set(_PAPER_SIZES) | {"auto"}:
         paper = "A4"
     if booklet:
         paper = "A3"
