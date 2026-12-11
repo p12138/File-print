@@ -134,6 +134,15 @@ class PrintJob:
             label += "）"
         return label + suffix
 
+    def _page_breakdown(self, pages: int) -> str:
+        """把页数（面数）转成「拼版 P 页 · 双面用纸 S 张」；单面只给「拼版 P 页」。"""
+        count = int(pages or 0)
+        if count <= 0:
+            return ""
+        if self.duplex_mode in {"long", "short"}:
+            return f"拼版 {count} 页 · 双面用纸 {(count + 1) // 2} 张"
+        return f"拼版 {count} 页"
+
     def print_progress(self, done: int, total: int) -> None:
         percent = (float(done) / float(total) * 100.0) if total else 0.0
         self.set(
@@ -727,16 +736,18 @@ def run_job(
                         progress_phase = f"排队中（前面还有 {queue_position - 1} 个作业）"
                     elif status & spooler.JOB_STATUS_PRINTING:
                         percent = None
+                        breakdown = job._page_breakdown(last_total) or f"共 {last_total} 张"
                         progress_phase = (
-                            f"正在打印（共 {last_total} 张"
+                            f"正在打印（{breakdown}"
                             + (f"，原稿 {job.source_pages} 页" if job.source_pages else "")
                             + "）"
                         )
                     elif last_total > 0:
                         percent = None
                         size_text = f" · 已发送 {stable_size / 1048576:.1f} MB" if stable_size > 0 else ""
+                        breakdown = job._page_breakdown(last_total) or f"共 {last_total} 张"
                         progress_phase = (
-                            f"后台处理中（共 {last_total} 张{size_text}"
+                            f"后台处理中（{breakdown}{size_text}"
                             + (f"，原稿 {job.source_pages} 页" if job.source_pages else "")
                             + "）"
                         )
@@ -931,22 +942,28 @@ def _run_page_by_page(
     """
     temp_files: list[str] = []
     try:
-        # 拆成品 PDF 成单页临时文件，放输出同目录，任务结束后统一清理。
+        # 拆成品 PDF 成临时文件。双面时把正反两面合成一个任务（一张纸两面）送印，
+        # 否则逐页单独送印会被打印机当成单面，每页占一张纸、纸张翻倍。
         base = Path(print_path)
+        per_job = 2 if duplex_mode in {"long", "short"} else 1
         with pymupdf.open(print_path) as src:
-            for index in range(src.page_count):
+            for start in range(0, src.page_count, per_job):
                 one = pymupdf.open()
                 try:
-                    one.insert_pdf(src, from_page=index, to_page=index)
+                    end = min(start + per_job - 1, src.page_count - 1)
+                    one.insert_pdf(src, from_page=start, to_page=end)
                     part = str(
-                        base.with_name(f"{job.job_id}_pp_{index + 1:04d}.pdf")
+                        base.with_name(
+                            f"{job.job_id}_pp_{start // per_job + 1:04d}.pdf"
+                        )
                     )
                     one.save(part)
                     temp_files.append(part)
                 finally:
                     one.close()
 
-        pages_total = pages * copy_count
+        sheets_total = (pages + per_job - 1) // per_job
+        pages_total = sheets_total * copy_count
         done = 0
         job.set(
             pages_total=pages_total,

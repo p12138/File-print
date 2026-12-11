@@ -292,7 +292,7 @@ def test_run_job_phase_reports_backend_spooling(monkeypatch) -> None:
     _install_mocks(monkeypatch, get_job)
     print_jobs.run_job(job, [], {}, "fake.pdf", "FX DocuCentre S2011", 1, "short")
 
-    assert any("后台处理中" in p and "54 张" in p for p in phases), phases
+    assert any("后台处理中" in p and "拼版 54 页" in p for p in phases), phases
 
 
 def test_run_job_phase_reports_queue_position(monkeypatch) -> None:
@@ -346,7 +346,7 @@ def test_run_job_ignores_absurd_queue_position(monkeypatch) -> None:
     print_jobs.run_job(job, [], {}, "fake.pdf", "FX DocuCentre S2011", 1, "short")
 
     assert not any("排队中" in p for p in phases), phases
-    assert any("后台处理中" in p and "18 张" in p for p in phases), phases
+    assert any("后台处理中" in p and "拼版 18 页" in p for p in phases), phases
 
 
 def test_run_job_pages_beat_queue_position(monkeypatch) -> None:
@@ -399,7 +399,7 @@ def test_run_job_backend_phase_does_not_complain_no_change(monkeypatch) -> None:
     _install_mocks(monkeypatch, get_job)
     print_jobs.run_job(job, [], {}, "fake.pdf", "FX DocuCentre S2011", 1, "short")
 
-    assert any("后台处理中" in p and "312 张" in p for p in phases), phases
+    assert any("后台处理中" in p and "拼版 312 页" in p for p in phases), phases
     assert not any("无变化" in p for p in phases), phases
 
 
@@ -426,5 +426,5 @@ def test_run_job_backend_phase_does_not_complain_no_change(monkeypatch) -> None:
     _install_mocks(monkeypatch, get_job)
     print_jobs.run_job(job, [], {}, "fake.pdf", "FX DocuCentre S2011", 1, "short")
 
-    assert any("后台处理中" in p and "312 张" in p for p in phases), phases
+    assert any("后台处理中" in p and "拼版 312 页" in p for p in phases), phases
     assert not any("无变化" in p for p in phases), phases

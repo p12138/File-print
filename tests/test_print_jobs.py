@@ -963,3 +963,19 @@ def test_impose_writes_source_pages_to_job(monkeypatch, tmp_path):
     )
     assert job.source_pages == 3
     assert job.to_dict()["source_pages"] == 3
+
+
+def test_page_by_page_duplex_groups_two_pages_per_sheet(monkeypatch, tmp_path):
+    out = tmp_path / "imposed.pdf"
+    out.write_bytes(b"%PDF-1.4")
+    calls, state = _install_page_by_page_mocks(monkeypatch, tmp_path, page_count=4, copies=1)
+
+    job = print_jobs.create_job("page-by-page-duplex")
+    print_jobs.run_job(
+        job, [], {}, str(out), "Fake Printer", 1, "short", page_by_page=True
+    )
+
+    assert job.state == "done"
+    assert job.pages_total == 2      # 4 面双面拼成 2 张纸
+    assert job.pages_done == 2
+    assert len(calls["popen"]) == 2  # 每张纸一个送印任务
