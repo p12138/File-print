@@ -38,6 +38,39 @@ def test_grid_options_follow_paper_orientation():
     assert impose_core.grid_options(2, 595.28, 841.89)[0] == (1, 2)
 
 
+def test_paper_sizes_include_common_formats():
+    """A5 / A6 / B5 等常用规格要能取到正确尺寸。"""
+
+    a5 = impose_core.paper_size("A5", "portrait")
+    a6 = impose_core.paper_size("A6", "portrait")
+    b5 = impose_core.paper_size("B5", "portrait")
+    assert abs(a5[0] - 419.53) <= 0.5 and abs(a5[1] - 595.28) <= 0.5
+    assert abs(a6[0] - 297.64) <= 0.5 and abs(a6[1] - 419.53) <= 0.5
+    assert abs(b5[0] - 498.90) <= 0.5 and abs(b5[1] - 708.66) <= 0.5
+    landscape = impose_core.paper_size("A5", "landscape")
+    assert abs(landscape[0] - 595.28) <= 0.5 and abs(landscape[1] - 419.53) <= 0.5
+
+
+def test_a5_one_up_outputs_a5_pages(tmp_path):
+    """A5 单页拼版输出页尺寸应为 A5。"""
+
+    source = _make_pdf(tmp_path / "four.pdf", pages=4)
+    output = tmp_path / "a5_one_up.pdf"
+    result = impose_core.impose(
+        [{"path": str(source), "pages": "", "rotate": 0}],
+        {"nup": 1, "paper": "A5", "orientation": "portrait"},
+        str(output),
+    )
+    assert result["sheets"] == 4
+    doc = pymupdf.open(str(output))
+    try:
+        page = doc[0]
+        assert abs(page.rect.width - 419.53) <= 0.5
+        assert abs(page.rect.height - 595.28) <= 0.5
+    finally:
+        doc.close()
+
+
 def test_a3_two_up_puts_pages_side_by_side(tmp_path):
     """A3 双页必须左右各占一半，而不是上下叠成两小条。"""
 

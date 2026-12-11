@@ -15,6 +15,9 @@ const NUP_GRID = {
 const PAPER_LABEL = {
   A4: 'A4',
   A3: 'A3',
+  A5: 'A5',
+  A6: 'A6',
+  B5: 'B5',
   Letter: 'Letter',
   auto: '跟随首份',
 };
@@ -330,6 +333,19 @@ function setBusy(kind, busy) {
   updateButtons();
 }
 
+function duplexActive() {
+  return els.duplex.value === 'long' || els.duplex.value === 'short';
+}
+
+function estimateSheetText(sheets, booklet = false) {
+  const faces = Math.max(0, Number(sheets) || 0);
+  if (faces <= 0) return '预计 0 张纸';
+  if (!booklet && duplexActive()) {
+    return `预计 ${Math.ceil(faces / 2)} 张纸（拼版 ${faces} 面）`;
+  }
+  return `预计 ${faces} 张纸`;
+}
+
 function updateEstimateFromItems() {
   const counts = state.items.map((item) => selectedPageCount(item));
   const total = counts.reduce((sum, count) => sum + count, 0);
@@ -341,7 +357,7 @@ function updateEstimateFromItems() {
       const divisor = String(item.kind || 'pdf').toLowerCase() === 'image' ? 2 : 4;
       return sum + Math.ceil(count / divisor);
     }, 0);
-    els.estimateSheets.textContent = `预计 ${sheets} 张纸`;
+    els.estimateSheets.textContent = estimateSheetText(sheets, true);
     els.estimateSource.textContent = `源 ${total} 页`;
     return;
   }
@@ -362,7 +378,7 @@ function updateEstimateFromItems() {
     });
     sheets = groups.reduce((sum, count) => sum + Math.ceil(count / nup), 0);
   }
-  els.estimateSheets.textContent = `预计 ${sheets} 张纸`;
+  els.estimateSheets.textContent = estimateSheetText(sheets);
   els.estimateSource.textContent = `源 ${total} 页`;
 }
 
@@ -435,7 +451,7 @@ async function runPreview(seq) {
     const orientationLabel = data.orientation === 'landscape' ? '横向' : '纵向';
     els.previewSizeBadge.textContent = `${state.opts.nup}-up · ${paperLabel} ${orientationLabel}`;
     updateNupUI(data.grid);
-    els.estimateSheets.textContent = `预计 ${displayedSheets} 张纸`;
+    els.estimateSheets.textContent = estimateSheetText(displayedSheets, Boolean(state.opts.booklet));
     els.estimateSource.textContent = `源 ${data.source_pages} 页`;
   } catch (error) {
     if (error.name === 'AbortError' || seq !== state.previewSeq) return;
@@ -1466,6 +1482,9 @@ function updateSegmented(container, key, value) {
   els.orientation.addEventListener('change', () => {
     updateNupUI();
     schedulePreview();
+  });
+  els.duplex.addEventListener('change', () => {
+    updateEstimateFromItems();
   });
   els.margin.addEventListener('input', () => {
     els.marginValue.textContent = `${els.margin.value} mm`;

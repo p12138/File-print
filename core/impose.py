@@ -14,8 +14,11 @@ import pymupdf
 
 MM_TO_PT = 72.0 / 25.4
 _PAPER_SIZES = {
-    "a4": (595.28, 841.89),
     "a3": (841.89, 1190.55),
+    "a4": (595.28, 841.89),
+    "a5": (419.53, 595.28),
+    "a6": (297.64, 419.53),
+    "b5": (498.90, 708.66),
     "letter": (612.0, 792.0),
 }
 _GRIDS = {1: (1, 1), 2: (1, 2), 4: (2, 2), 6: (2, 3), 9: (3, 3)}
@@ -268,7 +271,7 @@ def _normalize_opts(opts: dict[str, Any] | None) -> dict[str, Any]:
     if booklet:
         nup = 2
     paper = str(source.get("paper", "A4") or "A4").strip()
-    if paper.lower() not in {"a4", "a3", "letter", "auto"}:
+    if paper.lower() not in {"a4", "a5", "a6", "b5", "a3", "letter", "auto"}:
         paper = "A4"
     if booklet:
         paper = "A3"
