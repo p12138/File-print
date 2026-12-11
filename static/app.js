@@ -1070,6 +1070,7 @@ function createFileCard(item) {
   input.value = item.range;
   input.placeholder = '全部';
   input.setAttribute('aria-label', `${item.name} 页码范围`);
+  input.title = '页码范围示例：1-3,5、8-、-3。留空表示全部页面';
   pagesRow.append(label, input);
 
   const buttons = document.createElement('div');

@@ -103,8 +103,7 @@ code {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  max-width: 1120px;
-  margin: 0 auto;
+  width: 100%;
   padding: 28px 24px 0;
 }
 
@@ -283,9 +282,9 @@ code {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  min-height: 180px;
-  padding: 20px;
+  gap: 6px;
+  min-height: 96px;
+  padding: 12px;
   border: 1.5px dashed var(--separator);
   border-radius: 16px;
   background: var(--sys-card);
@@ -305,8 +304,8 @@ code {
 }
 
 .drop-art {
-  width: 64px;
-  height: 55px;
+  width: 40px;
+  height: 34px;
   color: var(--blue);
 }
 
@@ -392,11 +391,14 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin: 20px 0 8px;
+  margin: 10px 0 2px;
   padding: 0 2px;
 }
 
 .list-heading > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
   font-size: 13px;
   line-height: 18px;
   font-weight: 600;
@@ -474,7 +476,7 @@ code {
 }
 
 .drag-hint {
-  display: block;
+  display: none;
   margin: -2px 2px 8px;
   text-align: left;
   font-size: 12px;
@@ -654,7 +656,7 @@ code {
   grid-template-columns: 20px 56px minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
-  padding: 12px 4px;
+  padding: 9px 4px;
   border-top: 1px solid var(--separator);
   transition: background-color .22s var(--ease), opacity .22s var(--ease);
 }
