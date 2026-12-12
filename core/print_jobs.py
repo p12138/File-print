@@ -364,6 +364,70 @@ def _remove_partial(path: str) -> None:
         pass
 
 
+def _item_names(items: list[dict[str, Any]], limit: int = 20) -> str:
+    """把导入文件清单压成一行日志文本，过长时截断并标注总数。"""
+    names = [str(item.get("name", "") or "未命名") for item in items]
+    total = len(names)
+    if not total:
+        return "0 份"
+    shown = names[:limit]
+    line = "、".join(f"{index}.{name}" for index, name in enumerate(shown, 1))
+    if total > limit:
+        line += f" …等共 {total} 份"
+    return line
+
+
+def _log_task_start(
+    job: PrintJob,
+    items: list[dict[str, Any]],
+    printer_name: str,
+    duplex_mode: str,
+    copy_count: int,
+    direct: bool,
+) -> None:
+    """打印任务开始：记录本次导入的文件清单与打印参数。"""
+
+    applog.get().info(
+        "任务 %s 开始 · 导入 %s 份文件 [%s] · 打印机=%s · 双面=%s · 份数=%s%s",
+        job.job_id[:8],
+        len(items),
+        _item_names(items),
+        printer_name or "未选择",
+        duplex_mode,
+        copy_count,
+        "（续打补单）" if direct else "",
+    )
+
+
+def _log_task_result(job: PrintJob, items: list[dict[str, Any]]) -> None:
+    """打印任务结束：按最终状态记录已打印 / 未打印的文件清单。"""
+
+    elapsed = round(time.time() - float(job.started_at or time.time()), 1)
+    progress = f"{job.pages_done}/{job.pages_total} 张"
+    if job.state == "done":
+        applog.get().info(
+            "任务 %s 打印完成 · 已打印 %s 份文件 [%s] · %s · 进度 %s · 用时 %ss",
+            job.job_id[:8],
+            len(items),
+            _item_names(items),
+            job._page_breakdown(job.pages_total) or f"共 {job.pages_total} 张",
+            progress,
+            elapsed,
+        )
+    else:
+        reason = str(job.message or job.attention_reason or "无").replace("\n", " ")[:200]
+        applog.get().warning(
+            "任务 %s 未打印（状态=%s）· 未打印 %s 份文件 [%s] · 已打进度 %s · 原因=%s · 用时 %ss",
+            job.job_id[:8],
+            job.state,
+            len(items),
+            _item_names(items),
+            progress,
+            reason,
+            elapsed,
+        )
+
+
 def run_job(
     job: PrintJob,
     items: list[dict[str, Any]],
@@ -425,6 +489,7 @@ def run_job(
             fit=fit_mode,
             color=color_mode,
         )
+        _log_task_start(job, items, printer_name, duplex_mode, copy_count, direct)
         if direct:
             stage = "printing"
             job.set(
@@ -940,6 +1005,7 @@ def run_job(
                 pass
         if job.state == "done":
             print_resume.clear()
+        _log_task_result(job, items)
         job.set(finished_at=time.time(), process=None)
         purge_old()
 
