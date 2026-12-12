@@ -55,6 +55,8 @@ const state = {
   lastPreviewError: '',
   busy: '',
   uploading: false,
+  // 已送印（含排队中）的文件 id；打印中入队时据此只挑新文件，避免重复打印
+  printedItemIds: new Set(),
   filter: '',
   selected: new Set(),
   selectionAnchor: -1,
@@ -988,6 +990,7 @@ async function clearAllItems() {
     const removed = Number(data.removed) || 0;
     state.items = [];
     state.selected.clear();
+    state.printedItemIds.clear();
     state.filter = '';
     els.fileSearch.value = '';
     renderFiles();
@@ -1012,7 +1015,10 @@ async function deleteSelectedItems() {
     const removed = Number(data.removed) || 0;
     const removedIds = new Set(ids);
     state.items = state.items.filter((item) => !removedIds.has(item.id));
-    for (const id of ids) state.selected.delete(id);
+    for (const id of ids) {
+      state.selected.delete(id);
+      state.printedItemIds.delete(id);
+    }
     renderFiles();
     schedulePreview();
     toast(`已删除 ${removed} 份文件`, 'success');
@@ -2026,15 +2032,19 @@ async function printPdf(dryRun, queuedBody) {
       toast('请先添加 PDF 并检查页码范围', 'error');
       return;
     }
-    const body = collectPrintBody();
     if (state.busy === 'print') {
-      printQueue.push(body);
+      const freshBody = collectFreshPrintBody();
+      if (!freshBody) {
+        toast('没有新文件需要排队（正在打印的文件不会重复加入）', 'info');
+        return;
+      }
+      printQueue.push(freshBody);
       renderPrintQueue();
       toast(`已加入打印队列（第 ${printQueue.length} 个）`, 'info');
       return;
     }
     if (state.busy) return;
-    return submitPrintBody(body);
+    return submitPrintBody(collectPrintBody());
   }
   return submitPrintBody(queuedBody);
 }
@@ -2053,7 +2063,18 @@ function collectPrintBody() {
   };
 }
 
+// 打印中追加队列时，只打包尚未送印的新文件；把这些 id 视为已占用，避免重复入队。
+function collectFreshPrintBody() {
+  const full = collectPrintBody();
+  const fresh = (full.items || []).filter((item) => !state.printedItemIds.has(item.id));
+  if (!fresh.length) return null;
+  for (const item of fresh) state.printedItemIds.add(item.id);
+  full.items = fresh;
+  return full;
+}
+
 async function submitPrintBody(body) {
+  for (const item of (body.items || [])) state.printedItemIds.add(item.id);
   setBusy('print', true);
   try {
     const data = await api('/api/print', { method: 'POST', body: JSON.stringify(body) });
