@@ -449,7 +449,12 @@ def count_sheets(items: list[dict[str, Any]], opts: dict[str, Any] | None) -> in
         path = str(item.get("path", "") or "")
         if not path:
             raise ValueError("源文件路径为空")
-        doc = pymupdf.open(path)
+        try:
+            with open(path, "rb") as handle:
+                data = handle.read()
+            doc = pymupdf.open(stream=data, filetype="pdf")
+        except Exception as exc:
+            raise ValueError(f"无法打开源文件“{path}”：{exc}") from exc
         try:
             page_count = len(_item_pages(doc, item.get("pages", "")))
             page_groups.append([0] * page_count)
@@ -589,6 +594,7 @@ def impose(
     page_groups: list[list[tuple[pymupdf.Document, int, int]]] = []
     image_flags: list[bool] = []
     opened_docs: list[pymupdf.Document] = []
+    opened_buffers: list[bytes] = []  # 保活：doc 依赖打开时的 bytes，不能提前释放
     out_doc = pymupdf.open()
     output = Path(out_path)
     saved = False
@@ -598,7 +604,13 @@ def impose(
             path = str(item.get("path", "") or "")
             if not path:
                 raise ValueError("源文件路径为空")
-            doc = pymupdf.open(path)
+            try:
+                with open(path, "rb") as handle:
+                    file_bytes = handle.read()
+                doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+            except Exception as exc:
+                raise ValueError(f"无法打开源文件“{path}”：{exc}") from exc
+            opened_buffers.append(file_bytes)
             opened_docs.append(doc)
             rotate = _normalize_rotate(item.get("rotate", 0))
             group: list[tuple[pymupdf.Document, int, int]] = []

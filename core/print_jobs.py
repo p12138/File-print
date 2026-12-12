@@ -498,7 +498,10 @@ def run_job(
                 percent=0,
             )
         else:
-            job.set(state="imposing", phase=phase("\u6b63\u5728\u62fc\u7248\u2026"))
+            job.set(
+                state="imposing",
+                phase=phase(f"\u6b63\u5728\u62fc\u7248 {len(items)} \u4efd\u6587\u4ef6\u2026"),
+            )
             result = impose_core.impose(
                 items,
                 options,
