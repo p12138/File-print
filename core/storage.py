@@ -155,6 +155,20 @@ def save_upload(file_storage: FileStorage) -> dict[str, Any]:
             doc.close()
 
 
+def adopt_meta(meta: dict[str, Any]) -> dict[str, Any]:
+    """登记隔离子进程解析好的条目（见 core/import_guard.py）。
+
+    子进程负责落盘 PDF / 缩略图，主进程只把返回的 meta 收进自己的 ITEMS，
+    后续拼版、预览、打印链路完全沿用原逻辑。
+    """
+    item_id = str(meta.get("id", "") or "")
+    if not item_id:
+        raise ValueError("导入结果缺少编号")
+    with _LOCK:
+        ITEMS[item_id] = dict(meta)
+    return dict(meta)
+
+
 def get_item(item_id: str) -> dict[str, Any] | None:
     with _LOCK:
         item = ITEMS.get(str(item_id))

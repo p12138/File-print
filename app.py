@@ -23,6 +23,7 @@ from core import impose as impose_core
 from core import printing, print_jobs, sorting, storage, webview2
 from core import print_resume
 from core import converters, images
+from core import import_guard
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = storage.MAX_REQUEST_BYTES
@@ -31,7 +32,7 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.json.ensure_ascii = False
 
 _JOB_RE = re.compile(r"^[0-9a-f]{32}$")
-VERSION = "v2.4.0"
+VERSION = "v2.4.1"
 _LOG_DETAIL_LIMIT = 800
 # 一次文件夹导入的硬上限：再多就该分批来，否则缩略图生成会把页面拖到看起来卡死。
 FOLDER_IMPORT_MAX = 2000
@@ -171,14 +172,30 @@ def api_upload():
     if not files:
         return _error("没有收到文件")
 
-    saved: list[dict[str, Any]] = []
+    import tempfile
+
+    logger = applog.get()
+    temp_dir = Path(tempfile.mkdtemp(prefix="fp-upload-"))
+    entries: list[dict[str, Any]] = []
     try:
-        logger = applog.get()
+        # 先把请求里的文件原样落盘（纯 IO，不解析），再交给隔离子进程解析。
+        # 这样任何一个 PDF 在 PyMuPDF 层 native 崩溃，都只会让那个子进程挂掉。
         for file_storage in files:
             if not file_storage or not file_storage.filename:
                 continue
-            meta = storage.save_upload(file_storage)
-            saved.append(meta)
+            safe_name = storage._safe_display_name(file_storage.filename)
+            raw_path = temp_dir / f"{len(entries):04d}.bin"
+            file_storage.save(str(raw_path))
+            entries.append({"path": str(raw_path), "display_name": safe_name})
+
+        if not entries:
+            return _error("没有可用的文件")
+
+        result = import_guard.import_entries(entries)
+        saved: list[dict[str, Any]] = result["metas"]
+        for failure in result["failures"]:
+            logger.warning("导入失败 %s：%s", failure["display_name"], failure["error"])
+        for meta in saved:
             size_mb = float(meta.get("size", 0)) / 1024 / 1024
             size_text = f"{round(size_mb * 1024)} KB" if size_mb < 1 else f"{size_mb:.1f} MB"
             logger.info(
@@ -186,7 +203,9 @@ def api_upload():
                 meta.get("kind", "pdf"), meta.get("pages", 0), meta.get("engine", "原文件"),
             )
         if not saved:
-            return _error("没有可用的文件")
+            first = result["failures"][0]["error"] if result["failures"] else "未知原因"
+            return _error(f"导入失败：{first}", 400)
+
         # 排序规则含系统级中文拼音排序，前端无法完整复刻，这里直接把全局顺序
         # 一起回传，列表展示与成品顺序就不会打架。
         ordered = sorting.sort_items(storage.all_items())
@@ -196,15 +215,11 @@ def api_upload():
                 "order": [meta["id"] for meta in ordered],
             }
         )
-    except ValueError as exc:
-        for meta in saved:
-            storage.remove_item(meta["id"])
-        return _error(str(exc), 400)
-    except Exception as exc:
-        applog.get().exception("上传处理失败")
-        for meta in saved:
-            storage.remove_item(meta["id"])
-        return _error(f"上传处理失败：{exc}", 500)
+    except OSError as exc:
+        logger.exception("保存上传文件失败")
+        return _error(f"保存上传文件失败：{exc}", 500)
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 @app.post("/api/import-folder")
@@ -222,8 +237,6 @@ def api_import_folder():
     root = Path(raw)
     if not root.is_dir():
         return _error(f"不是有效的文件夹：{raw}")
-
-    from werkzeug.datastructures import FileStorage
 
     logger = applog.get()
     started = time.perf_counter()
@@ -248,21 +261,22 @@ def api_import_folder():
         candidates = candidates[:FOLDER_IMPORT_MAX]
         logger.warning("文件夹内文件过多，仅导入前 %d 个，忽略 %d 个", FOLDER_IMPORT_MAX, truncated)
 
-    saved: list[dict[str, Any]] = []
-    failed: list[dict[str, str]] = []
-    for path in candidates:
-        try:
-            with path.open("rb") as handle:
-                meta = storage.save_upload(FileStorage(stream=handle, filename=path.name))
-            saved.append(meta)
-        except Exception as exc:  # noqa: BLE001
-            failed.append({"name": path.name, "message": str(exc)})
-            logger.warning("导入失败 %s：%s", path, exc)
+    # 交给隔离子进程逐个解析：任一文件在 native 层崩溃不会拖垮主程序。
+    entries = [
+        {"path": str(path), "display_name": path.name}
+        for path in candidates
+    ]
+    result = import_guard.import_entries(entries)
+    saved: list[dict[str, Any]] = result["metas"]
+    failed: list[dict[str, str]] = [
+        {"name": item["display_name"], "message": item["error"]}
+        for item in result["failures"]
+    ]
 
     elapsed = int((time.perf_counter() - started) * 1000)
     logger.info(
-        "导入文件夹完成：扫描 %d，成功 %d，跳过 %d，失败 %d，用时 %dms",
-        len(candidates) + skipped, len(saved), skipped, len(failed), elapsed,
+        "导入文件夹完成：扫描 %d，成功 %d，跳过 %d，失败 %d，崩溃跳过 %d，用时 %dms",
+        len(candidates) + skipped, len(saved), skipped, len(failed), result["crashes"], elapsed,
     )
     if not saved and failed:
         first = failed[0]
@@ -1170,6 +1184,10 @@ def _setup_frozen_env() -> None:
 
 
 def main() -> int:
+    # 隔离子进程入口：解析文件用，绝不启动 WebView2 / Flask，必须在最前面拦截。
+    if import_guard.WORKER_FLAG in sys.argv:
+        return import_guard.worker_main(sys.argv)
+
     parser = argparse.ArgumentParser(description="File-print")
     parser.add_argument("--port", type=int, default=8765, help="监听端口，默认 8765")
     args = parser.parse_args()
