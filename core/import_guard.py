@@ -81,19 +81,35 @@ def worker_main(argv: list[str]) -> int:
 
     with out:
         # 仅测试用：模拟某个文件触发 native 段错误（进程硬退出，Python 无法拦截）。
-        crash_on = os.environ.get("FILE_PRINT_TEST_CRASH_ON", "").strip()
+        # 规则格式：
+        #   "文件名"        -> 该文件在任意 mode 都崩（验证「最终跳过」逻辑）
+        #   "文件名:0"      -> 只在 mode=0 崩（验证降级后成功）
+        #   "文件名:0,1"    -> 在 mode=0/1 崩，mode=2 成功
+        crash_rule = os.environ.get("FILE_PRINT_TEST_CRASH_ON", "").strip()
+        crash_name, _, crash_modes_raw = crash_rule.partition(":")
+        crash_modes = {
+            int(part) for part in crash_modes_raw.split(",") if part.strip().isdigit()
+        }
         for entry in entries:
             index = int(entry["index"])
             source = str(entry["path"])
             display_name = str(entry.get("display_name") or Path(source).name)
-            logger.info("隔离导入：处理 %s", display_name)
-            if crash_on and crash_on == display_name:
-                os._exit(139)
-            record: dict[str, Any] = {"index": index, "display_name": display_name}
+            mode = int(entry.get("mode", 0) or 0)
+            logger.info("隔离导入：处理 %s（mode=%d）", display_name, mode)
+            if crash_name and crash_name == display_name:
+                if not crash_modes or mode in crash_modes:
+                    os._exit(139)
+            record: dict[str, Any] = {
+                "index": index, "display_name": display_name, "mode": mode,
+            }
             try:
                 with open(source, "rb") as handle:
                     upload = FileStorage(stream=handle, filename=display_name)
-                    meta = storage.save_upload(upload)
+                    meta = storage.save_upload(
+                        upload,
+                        skip_thumb=mode >= 1,
+                        use_stream=mode >= 2,
+                    )
                 record["ok"] = True
                 record["meta"] = meta
             except Exception as exc:  # noqa: BLE001 - Python 层异常都回传，native 崩溃则进程直接死
@@ -121,6 +137,13 @@ def _run_worker(task_path: Path, result_path: Path, timeout: float) -> int:
     cmd = _worker_command(task_path, result_path)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     env = os.environ.copy()
+    # PyInstaller onefile 下，worker 是「同一个 exe 再启动一次」。必须清掉父进程
+    # 注入的运行时变量，否则 worker 会误以为自己还是子进程、复用父进程的解包目录，
+    # 从而加载到不完整的 native DLL（PyMuPDF），表现就是每个 PDF 一打开就崩。
+    # 清掉后 worker 会自己重新解包一份，慢一点但干净、正确。
+    for key in list(env):
+        if key.startswith("_PYI") or key in {"_MEIPASS", "_MEIPASS2"}:
+            env.pop(key, None)
     env["FILE_PRINT_WORKER_UPLOAD_DIR"] = str(storage.UPLOAD_DIR)
     env["FILE_PRINT_WORKER_THUMB_DIR"] = str(storage.THUMB_DIR)
     try:
@@ -180,10 +203,15 @@ def import_entries(entries: list[dict[str, Any]]) -> dict[str, Any]:
     collected: dict[int, dict[str, Any]] = {}
     failures: list[dict[str, str]] = []
     crashes = 0
-    pending = {i: {"index": i, **entry} for i, entry in enumerate(entries)}
+    MAX_MODE = 2  # 0 正常 → 1 跳过缩略图 → 2 跳过缩略图+内存流打开
+    # pending: index -> 任务；每项带 mode，崩溃后 mode+1 重新入队重试
+    pending = {i: {"index": i, "mode": 0, **entry} for i, entry in enumerate(entries)}
+    rounds = 0
+    max_rounds = len(entries) * (MAX_MODE + 2) + 10
 
     try:
-        while pending:
+        while pending and rounds < max_rounds:
+            rounds += 1
             batch = [pending[i] for i in sorted(pending)]
             task_path.write_text(
                 json.dumps({"entries": batch}, ensure_ascii=False), encoding="utf-8"
@@ -194,6 +222,7 @@ def import_entries(entries: list[dict[str, Any]]) -> dict[str, Any]:
             return_code = _run_worker(task_path, result_path, timeout)
             results = _read_results(result_path)
 
+            # 本轮已出结果（成功或 Python 层失败）的任务，收敛掉
             for index in sorted(pending):
                 record = results.get(index)
                 if record is None:
@@ -211,19 +240,39 @@ def import_entries(entries: list[dict[str, Any]]) -> dict[str, Any]:
                 pending.clear()
                 break
 
-            # 非正常退出：说明有文件把 worker 带崩了。
-            # worker 按顺序处理，pending 里最小的未出结果 index 就是崩溃点。
+            # 非正常退出：worker 被某个文件带崩了。worker 顺序处理，
+            # pending 里最小的未出结果 index 就是崩溃点。
             if not pending:
                 break
             crash_index = min(pending)
             bad = pending.pop(crash_index)
-            failures.append({
-                "display_name": str(bad.get("display_name", "")),
-                "error": CRASH_HINT,
-            })
-            crashes += 1
-            _log().warning("隔离导入：%s %s", CRASH_HINT, bad.get("display_name", ""))
-            # 其余文件下一轮用新 worker 继续，直到全部处理完
+            mode = int(bad.get("mode", 0))
+            if mode < MAX_MODE:
+                # 降级重试：跳过缩略图 / 改内存流打开，绕开 native 崩溃点
+                retry = dict(bad)
+                retry["mode"] = mode + 1
+                pending[crash_index] = retry
+                _log().warning(
+                    "隔离导入：%s 在 mode=%d 崩溃，降级 mode=%d 重试",
+                    bad.get("display_name", ""), mode, mode + 1,
+                )
+            else:
+                # 三级都崩，确实无解，才标记跳过
+                failures.append({
+                    "display_name": str(bad.get("display_name", "")),
+                    "error": CRASH_HINT,
+                })
+                crashes += 1
+                _log().warning("隔离导入：%s %s", CRASH_HINT, bad.get("display_name", ""))
+        # 防死循环兜底
+        if pending:
+            for index in sorted(pending):
+                failures.append({
+                    "display_name": str(pending[index].get("display_name", "")),
+                    "error": CRASH_HINT,
+                })
+                crashes += 1
+            pending.clear()
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pymupdf
+from PIL import Image, ImageDraw
 from werkzeug.datastructures import FileStorage
 
 from . import converters, images
@@ -58,12 +59,38 @@ def _make_thumbnail(doc: pymupdf.Document, target: Path) -> None:
     pixmap.save(str(target))
 
 
-def save_upload(file_storage: FileStorage) -> dict[str, Any]:
+def _make_placeholder_thumbnail(target: Path, label: str) -> None:
+    """降级解析时跳过 PDF 渲染，用纯 Pillow 画占位图，避免前端出现破图。
+
+    只走 Pillow、不碰 PyMuPDF 的 get_pixmap，因为后者正是老机器上的 native
+    崩溃点。失败也不影响导入本身，前端最多没有缩略图。
+    """
+    try:
+        canvas = Image.new("RGB", (420, 594), (244, 244, 244))
+        draw = ImageDraw.Draw(canvas)
+        draw.rectangle((0, 0, 419, 593), outline=(205, 205, 205), width=2)
+        draw.text((24, 24), "预览暂不可用", fill=(110, 110, 110))
+        draw.text((24, 48), label[:28], fill=(120, 120, 120))
+        canvas.save(str(target), format="PNG")
+    except Exception:  # noqa: BLE001 - 占位图失败不该影响导入
+        pass
+
+
+def save_upload(
+    file_storage: FileStorage,
+    skip_thumb: bool = False,
+    use_stream: bool = False,
+) -> dict[str, Any]:
     """保存一份上传件，统一转成 PDF 后生成首页缩略图。
 
     PDF / 图片 / Word/WPS / TXT / Excel/WPS / PPT/WPS / PSD / TIFF / EPS / AI / CDR
     在上传时都会被转成 PDF 页面，后续拼版、预览、打印全部走同一套流程；
     原始文件名保持不变，用来决定排序。
+
+    skip_thumb / use_stream 供隔离子进程的降级重试使用（见 core/import_guard.py）：
+    某些老机器上的 PyMuPDF 渲染扫描件缩略图（get_pixmap）或按路径打开 PDF
+    会 native 崩溃，跳过缩略图、改用内存流打开可绕过。默认均为 False，
+    正常路径行为完全不变。
     """
 
     if file_storage is None:
@@ -87,6 +114,7 @@ def save_upload(file_storage: FileStorage) -> dict[str, Any]:
     raw_path = pdf_path if is_pdf else UPLOAD_DIR / f"{item_id}.src{suffix}"
     thumb_path = THUMB_DIR / f"{item_id}.png"
     doc: pymupdf.Document | None = None
+    opened_bytes: bytes | None = None  # 内存流打开时保活，PyMuPDF 需要
 
     try:
         file_storage.save(str(raw_path))
@@ -112,7 +140,13 @@ def save_upload(file_storage: FileStorage) -> dict[str, Any]:
                 raise ValueError(f"“{display_name}”转换失败：{exc}") from exc
 
         try:
-            doc = pymupdf.open(str(pdf_path))
+            if use_stream:
+                # 内存流打开：绕开某些机器上按路径打开 PDF 的 native 崩溃
+                with pdf_path.open("rb") as handle:
+                    opened_bytes = handle.read()
+                doc = pymupdf.open(stream=opened_bytes, filetype="pdf")
+            else:
+                doc = pymupdf.open(str(pdf_path))
         except Exception as exc:  # noqa: BLE001
             raise ValueError(f"“{display_name}”内容损坏，无法打开：{exc}") from exc
 
@@ -123,7 +157,11 @@ def save_upload(file_storage: FileStorage) -> dict[str, Any]:
         first_page = doc[0]
         width = round(float(first_page.rect.width), 2)
         height = round(float(first_page.rect.height), 2)
-        _make_thumbnail(doc, thumb_path)
+        if not skip_thumb:
+            _make_thumbnail(doc, thumb_path)
+        else:
+            # 降级模式：PDF 渲染会 native 崩溃，用纯图片占位图代替
+            _make_placeholder_thumbnail(thumb_path, display_name)
 
         meta: dict[str, Any] = {
             "id": item_id,
